@@ -1,0 +1,37 @@
+{
+  "name": "undetectable-overlay",
+  "version": "1.0.0",
+  "description": "PoC: Desktop AI overlay browsers cannot detect - NVIDIA NIM API",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "start": "electron .",
+    "postinstall": "electron-builder install-app-deps"
+  },
+  "dependencies": {
+    "electron": "^28.0.0",
+    "electron-vite": "^2.0.0",
+    "robotjs": "^0.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "electron-builder": "^24.0.0",
+    "electron-rebuild": "^3.2.9",
+    "typescript": "^5.0.0",
+    "vite": "^5.0.0"
+  },
+  "build": {
+    "appId": "com.undetectable.overlay",
+    "productName": "Undetectable Overlay",
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

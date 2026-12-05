@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zero-Detection Test Harness</title>
+<style>
+  :root {
+    --bg: #0b0b0e;
+    --panel: #121218;
+    --panel2: #17171f;
+    --border: #26262f;
+    --text: #e8e8ee;
+    --muted: #8b8b98;
+    --good: #63d471;
+    --bad: #ff5c6c;
+    --warn: #ffb84d;
+    --accent: #76b900;
+    --mono: Consolas, "Cascadia Code", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 28px 32px 60px;
+    max-width: 1040px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 13px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .sub { color: var(--muted); margin: 0 0 18px; max-width: 760px; font-size: 13px; }
+  .statusbar {
+    display: flex; gap: 18px; flex-wrap: wrap; align-items: center;
+    padding: 10px 14px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; font-family: var(--mono); font-size: 12px; color: var(--muted);
+  }
+  .sep { width: 1px; height: 14px; background: var(--border); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); display: inline-block; margin-right: 6px; }
+  .dot.ok { background: var(--good); }
+  .dot.bad { background: var(--bad); }
+  #banner {
+    margin: 16px 0; padding: 16px 18px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--panel);
+    font-size: 15px; font-weight: 600;
+  }
+  #banner[data-state="running"] { border-color: var(--warn); color: var(--warn); }
+  #banner[data-state="pass"] { border-color: var(--good); color: var(--good); background: rgba(99,212,113,0.08); }
+  #banner[data-state="fail"] { border-color: var(--bad); color: var(--bad); background: rgba(255,92,108,0.08); }
+  #banner[data-state="stale"] { border-color: var(--warn); color: var(--warn); }
+  #banner .small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 16px 0; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; position: relative; overflow: hidden;
+  }
+  .card .label { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.02em; }
+  .card .value { font-family: var(--mono); font-size: 30px; font-weight: 700; line-height: 1.1; margin-top: 4px; }
+  .card .hint { font-size: 10.5px; color: #6f6f7d; margin-top: 2px; }
+  .card[data-bad="true"] { border-color: var(--bad); background: rgba(255,92,108,0.06); }
+  .card[data-bad="true"] .value { color: var(--bad); }
+  .card[data-ok="true"] .value { color: var(--good); }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; margin: 20px 0; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; border-radius: 9px;
+    padding: 10px 16px; border: 1px solid var(--accent); background: var(--accent); color: #0b0b0e;
+    transition: transform .08s ease, opacity .15s ease;
+  }
+  button:hover:not(:disabled) { transform: translateY(-1px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.secondary { background: transparent; color: var(--text); border-color: var(--border); }
+  .logwrap { margin-top: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .loghead { padding: 9px 14px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted); background: var(--panel2); }
+  #log { list-style: none; margin: 0; padding: 8px 14px; max-height: 260px; overflow-y: auto; font-family: var(--mono); font-size: 12px; }
+  #log li { padding: 3px 0; border-bottom: 1px dashed rgba(255,255,255,0.04); color: var(--muted); }
+  #log li b { color: var(--text); font-weight: 600; }
+  #log li.bad { color: var(--bad); }
+  #log li.good { color: var(--good); }
+  .hotkey { margin-top: 22px; padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+  .hotkey p { margin: 0; color: var(--muted); font-size: 12.5px; }
+  kbd {
+    font-family: var(--mono); font-size: 11px; background: var(--panel2);
+    border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; padding: 2px 6px; color: var(--text);
+  }
+  #report { white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin-top: 18px; }
+  .muted { color: var(--muted); }
+  .foot { margin-top: 24px; color: #5c5c68; font-size: 11px; }
+</style>
+</head>
+<body>
+  <h1>Zero-Detection Test Harness</h1>
+  <p class="sub">
+    Toggles the Electron overlay 5&times; through the local API while this browser window stays focused.
+    Any <b>visibilitychange</b>, <b>blur</b>, <b>focus</b>, <b>focusin</b>, <b>focusout</b>, <b>mouseenter</b> or
+    <b>mouseleave</b> is a failure. Keep the mouse still and don't switch windows while it runs.
+  </p>
+
+  <div class="statusbar">
+    <span><span id="apiDot" class="dot"></span><span id="apiText">API: checking…</span></span>
+    <span class="sep"></span>
+    <span id="focusText">focus: ?</span>
+    <span class="sep"></span>
+    <span id="visText">visibility: ?</span>
+    <span class="sep"></span>
+    <span id="overlayText">overlay: ?</span>
+  </div>
+
+  <div id="banner" data-state="idle">
+    Ready. Keep this window focused, then click <b>Run 5 toggle cycles</b>.
+    <span class="small" id="bannerSmall">The test waits for the API, normalizes the overlay to hidden, then runs.</span>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <div class="controls">
+    <button id="runBtn" disabled>Run 5 toggle cycles</button>
+    <button id="resetBtn" class="secondary">Reset</button>
+    <button id="copyBtn" class="secondary">Copy report</button>
+  </div>
+
+  <section class="logwrap">
+    <div class="loghead">Event log <span class="muted">(newest first)</span></div>
+    <ol id="log"></ol>
+  </section>
+
+  <div class="hotkey">
+    <h2>Hotkey leak check (manual)</h2>
+    <p>
+      With this page focused, press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> twice and
+      <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> twice. The <b>hotkey</b> counter must stay <b>0</b>
+      and no focus/visibility counts should move. If it stays 0, the OS consumed the shortcut instead of
+      delivering it to the browser.
+    </p>
+  </div>
+
+  <pre id="report"></pre>
+  <div class="foot">Local harness &mdash; hits <span class="muted">http://127.0.0.1:5174</span>. No data leaves this machine.</div>
+
+<script>
+  const API = 'http://127.0.0.1:5174';
+  const CYCLES = 5;
+  const SHOW_MS = 1100;
+  const HIDE_MS = 700;
+
+  const DEFS = [
+    ['visibilitychange', 'document became hidden/visible'],
+    ['blur', 'browser window lost focus'],
+    ['focus', 'browser window gained focus'],
+    ['focusin', 'focus moved into an element'],
+    ['focusout', 'focus left an element'],
+    ['mouseenter', 'pointer entered the page'],
+    ['mouseleave', 'pointer left the page'],
+    ['hotkey', 'Ctrl+Shift+{Space,V,X,Z} reached page'],
+  ];
+
+  const counts = Object.fromEntries(DEFS.map(([k]) => [k, 0]));
+  const grid = document.getElementById('grid');
+  const banner = document.getElementById('banner');
+  const runBtn = document.getElementById('runBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const copyBtn = document.getElementById('copyBtn');
+  const apiDot = document.getElementById('apiDot');
+  const apiText = document.getElementById('apiText');
+  const focusText = document.getElementById('focusText');
+  const visText = document.getElementById('visText');
+  const overlayText = document.getElementById('overlayText');
+  const reportEl = document.getElementById('report');
+
+  let running = false;
+  let lastResult = null;
+  let apiReady = false;
+
+  // ---- counters UI ----
+  const cards = {};
+  for (const [key, hint] of DEFS) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<div class="label">${key}</div><div class="value">0</div><div class="hint">${hint}</div>`;
+    grid.appendChild(card);
+    cards[key] = card;
+  }
+
+  function renderCounts() {
+    for (const [key] of DEFS) {
+      const card = cards[key];
+      card.querySelector('.value').textContent = counts[key];
+      card.dataset.bad = counts[key] > 0 ? 'true' : 'false';
+    }
+    // hotkey is expected to stay 0 too, so no special-casing
+  }
+
+  function setBanner(state, text, small = '') {
+    banner.dataset.state = state;
+    banner.innerHTML = `${text}${small ? `<span class="small">${small}</span>` : ''}`;
+  }
+
+  function log(msg, cls = '') {
+    const li = document.createElement('li');
+    if (cls) li.className = cls;
+    li.innerHTML = `<b>${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}</b> &nbsp; ${msg}`;
+    const list = document.getElementById('log');
+    list.prepend(li);
+    while (list.children.length > 200) list.lastChild.remove();
+  }
+
+  function record(key, detail) {
+    counts[key]++;
+    renderCounts();
+    const isBad = key !== 'focus' && key !== 'focusin'; // focus events on startup are informational
+    log(`${key}${detail ? ' — ' + detail : ''}`, key === 'hotkey' || key === 'visibilitychange' || key === 'blur' ? 'bad' : '');
+    if (!running && lastResult) {
+      lastResult = null;
+      setBanner('stale', 'New event detected after the run — rerun to get a valid result.', `Latest: ${key}`);
+      reportEl.textContent = '';
+    }
+  }
+
+  function reset() {
+    for (const k in counts) counts[k] = 0;
+    lastResult = null;
+    renderCounts();
+    document.getElementById('log').replaceChildren();
+    setBanner('idle', 'Ready. Keep this window focused, then click <b>Run 5 toggle cycles</b>.',
+      'The test waits for the API, normalizes the overlay to hidden, then runs.');
+    reportEl.textContent = '';
+    updateStatus();
+  }
+
+  // ---- event listeners ----
+  window.addEventListener('focus', () => { record('focus'); updateStatus(); });
+  window.addEventListener('blur', () => { record('blur'); updateStatus(); });
+  document.addEventListener('visibilitychange', () => {
+    record('visibilitychange', document.visibilityState);
+    updateStatus();
+  });
+  document.addEventListener('focusin', (e) => {
+    if (e.target && e.target.id && ['runBtn','resetBtn','copyBtn'].includes(e.target.id)) {
+      // button focus from clicking is expected; still count it so the test is honest
+      record('focusin', '#' + e.target.id);
+    } else {
+      record('focusin', e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '');
+    }
+  });
+  document.addEventListener('focusout', () => record('focusout'));
+  document.documentElement.addEventListener('mouseenter', () => record('mouseenter'));
+  document.documentElement.addEventListener('mouseleave', () => record('mouseleave'));
+  window.addEventListener('keydown', (e) => {
+    const combo = e.ctrlKey && e.shiftKey && ['Space','KeyV','KeyX','KeyZ'].includes(e.code);
+    if (combo) record('hotkey', e.code);
+  });
+
+  // ---- status ----
+  async function api(path, opts = {}) {
+    const res = await fetch(API + path, {
+      ...opts,
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    });
+    if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function updateStatus() {
+    focusText.textContent = 'focus: ' + (document.hasFocus() ? 'YES' : 'NO');
+    visText.textContent = 'visibility: ' + document.visibilityState;
+    try {
+      const s = await api('/api/status');
+      apiReady = true;
+      apiDot.className = 'dot ok';
+      apiText.textContent = 'API: OK';
+      overlayText.textContent = 'overlay: ' + (s.visible ? 'VISIBLE' : 'hidden');
+      if (!running) runBtn.disabled = false;
+    } catch (e) {
+      apiReady = false;
+      apiDot.className = 'dot bad';
+      apiText.textContent = 'API: DOWN';
+      overlayText.textContent = 'overlay: ?';
+      runBtn.disabled = true;
+      setBanner('fail', 'API unreachable at 127.0.0.1:5174.', 'Start the Electron app (npm run dev) and reload this page.');
+    }
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const toggle = () => api('/api/overlay/toggle', { method: 'POST', body: '{}' });
+
+  // ---- auto run ----
+  async function runAuto() {
+    if (running) return;
+    reset();
+    running = true;
+    // Do NOT disable the focused button: disabling a focused element fires a
+    // synthetic focusout that would show up as a false positive in this test.
+    runBtn.textContent = 'Running…';
+    runBtn.setAttribute('aria-busy', 'true');
+    setBanner('running', 'Running… keep this window focused and the mouse still.', 'Normalizing overlay state first.');
+    log('RUN start');
+
+    try {
+      let s = await api('/api/status');
+      if (s.visible) {
+        await toggle();
+        await sleep(600);
+        s = await api('/api/status');
+        log('normalized overlay to hidden');
+      }
+
+      if (!document.hasFocus()) {
+        throw new Error('This window is not focused. Click the page, then run again.');
+      }
+
+      const startFocus = document.hasFocus();
+      const startVis = document.visibilityState;
+      setBanner('running', `Running ${CYCLES} cycles… keep this window focused and the mouse still.`,
+        'Overlay should appear top-right without any focus change.');
+
+      for (let i = 1; i <= CYCLES; i++) {
+        await toggle();
+        await sleep(SHOW_MS);
+        await toggle();
+        await sleep(HIDE_MS);
+        log(`cycle ${i}/${CYCLES} done`);
+      }
+
+      const end = await api('/api/status');
+      const endFocus = document.hasFocus();
+      const endVis = document.visibilityState;
+      const offenders = Object.entries(counts).filter(([, v]) => v > 0);
+      const pass = offenders.length === 0 && end.visible === false && startFocus && endFocus;
+
+      lastResult = { pass, counts: { ...counts }, startFocus, endFocus, startVis, endVis, endVisible: end.visible, at: new Date().toISOString() };
+      log('RUN end');
+      if (pass) {
+        setBanner('pass', `PASS — 0 events across ${CYCLES} show/hide cycles.`,
+          'No focus, visibility, or mouse events leaked. Overlay ended hidden.');
+      } else {
+        setBanner('fail', `FAIL — ${offenders.length} event type(s) fired.`,
+          offenders.map(([k, v]) => `${k}=${v}`).join(', ') + (end.visible ? ' | overlay ended visible' : ''));
+      }
+      reportEl.textContent = buildReport();
+    } catch (e) {
+      lastResult = null;
+      setBanner('fail', 'Test error: ' + e.message);
+      log('ERROR ' + e.message);
+    } finally {
+      running = false;
+      runBtn.textContent = 'Run 5 toggle cycles';
+      runBtn.removeAttribute('aria-busy');
+      // updateStatus() re-enables the button without touching focus.
+      updateStatus();
+    }
+  }
+
+  function buildReport() {
+    const lines = [];
+    lines.push('ZERO-DETECTION REPORT');
+    lines.push('time       ' + new Date().toLocaleString());
+    lines.push('url        ' + location.href);
+    lines.push('userAgent  ' + navigator.userAgent);
+    lines.push('screen     ' + screen.width + 'x' + screen.height + ' @' + (window.devicePixelRatio || 1) + 'x');
+    lines.push('focus      start=' + (lastResult ? lastResult.startFocus : '?') + ' end=' + (lastResult ? lastResult.endFocus : '?'));
+    lines.push('visibility start=' + (lastResult ? lastResult.startVis : '?') + ' end=' + (lastResult ? lastResult.endVis : '?'));
+    lines.push('overlay    endVisible=' + (lastResult ? lastResult.endVisible : '?'));
+    lines.push('cycles     ' + CYCLES + ' (show ' + SHOW_MS + 'ms / hide ' + HIDE_MS + 'ms)');
+    lines.push('');
+    for (const [k] of DEFS) lines.push(k.padEnd(16) + counts[k]);
+    lines.push('');
+    lines.push('RESULT     ' + (lastResult && lastResult.pass ? 'PASS' : 'FAIL'));
+    return lines.join('\n');
+  }
+
+  async function copyReport() {
+    const text = buildReport();
+    try {
+      await navigator.clipboard.writeText(text);
+      log('report copied to clipboard', 'good');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      log('report copied (fallback)', 'good');
+    }
+  }
+
+  runBtn.addEventListener('click', runAuto);
+  resetBtn.addEventListener('click', reset);
+  copyBtn.addEventListener('click', copyReport);
+
+  renderCounts();
+  updateStatus();
+  setInterval(updateStatus, 4000);
+</script>
+</body>
+</html>

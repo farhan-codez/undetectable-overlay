@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Undetectable AI Overlay</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg: rgba(15, 15, 20, 0.95);
+      --bg-secondary: rgba(25, 25, 35, 0.9);
+      --border: rgba(100, 100, 120, 0.3);
+      --text: #e8e8f0;
+      --text-muted: #8888a0;
+      --accent: #76b900;
+      --accent-hover: #8fd400;
+      --accent-dim: rgba(118, 185, 0, 0.15);
+      --user-msg: rgba(118, 185, 0, 0.1);
+      --assistant-msg: rgba(30, 30, 45, 0.8);
+      --danger: #ff4444;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --transition: 0.15s ease;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-app-region: drag;
+      user-select: none;
+      pointer-events: none; /* Overlay is ALWAYS click-through */
+    }
+    
+    .title-bar {
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      border-radius: var(--radius) var(--radius) 0 0;
+      -webkit-app-region: drag;
+    }
+    .title-bar-left { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
+    .logo { width: 20px; height: 20px; background: linear-gradient(135deg, #76b900, #5a9600); border-radius: 5px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; color: #0d0d0d; }
+    .title { font-size: 12px; font-weight: 600; }
+    .subtitle { font-size: 10px; color: var(--text-muted); }
+    .title-bar-right { display: flex; align-items: center; gap: 6px; -webkit-app-region: no-drag; }
+    .status-indicator { display: flex; align-items: center; gap: 4px; padding: 3px 8px; background: var(--accent-dim); border-radius: 100px; font-size: 10px; color: var(--accent); }
+    .status-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+    .status-dot.offline { background: var(--danger); }
+    .status-dot.ghost { background: #ffaa00; }
+    
+    .chat-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      -webkit-app-region: no-drag;
+    }
+    .message { display: flex; gap: 8px; animation: fadeIn 0.2s ease; max-width: 100%; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .message.user { flex-direction: row-reverse; }
+    .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; flex-shrink: 0; margin-top: 2px; }
+    .message.user .avatar { background: var(--accent); color: #0d0d0d; }
+    .message.assistant .avatar { background: var(--bg-secondary); border: 1px solid var(--border); color: var(--accent); }
+    .message-content { flex: 1; min-width: 0; }
+    .message-bubble { padding: 10px 14px; border-radius: var(--radius); line-height: 1.5; font-size: 13px; white-space: pre-wrap; word-wrap: break-word; }
+    .message.user .message-bubble { background: var(--user-msg); border: 1px solid rgba(118, 185, 0, 0.2); border-bottom-right-radius: 4px; }
+    .message.assistant .message-bubble { background: var(--assistant-msg); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    .message-time { font-size: 9px; color: var(--text-muted); margin-top: 3px; text-align: right; }
+    .message.user .message-time { text-align: left; }
+    .message-bubble pre { background: rgba(0,0,0,0.45); border: 1px solid var(--border); padding: 8px 10px; border-radius: 6px; overflow-x: auto; margin: 6px 0; white-space: pre; font-size: 12px; }
+    .message-bubble code { font-family: Consolas, 'Cascadia Code', monospace; background: rgba(0,0,0,0.4); padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+    .message-bubble pre code { background: none; padding: 0; }
+    .message-bubble a { color: var(--accent-hover); text-decoration: underline; }
+    .message-bubble hr { border: none; border-top: 1px solid var(--border); margin: 8px 0; }
+    .message-bubble strong { color: #ffffff; font-weight: 600; }
+    .message-bubble em { color: var(--text); font-style: italic; }
+    .streaming-cursor { display: inline-block; width: 6px; height: 1.1em; background: var(--accent); margin-left: 2px; animation: blink 1s infinite; vertical-align: text-bottom; }
+    @keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+    
+    .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 16px; color: var(--text-muted); }
+    .empty-state .icon { width: 56px; height: 56px; border-radius: 14px; background: var(--accent-dim); display: flex; align-items: center; justify-content: center; font-size: 24px; margin-bottom: 12px; color: var(--accent); }
+    .empty-state h3 { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+    .empty-state p { font-size: 12px; line-height: 1.5; max-width: 260px; }
+    .empty-state .hotkey-hint { margin-top: 12px; padding: 6px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 11px; font-family: monospace; color: var(--accent); }
+    
+    /* Input bar (voice/clipboard/send) removed — the overlay is hotkey-driven only. */
+
+    
+    img { max-width: 100%; border-radius: 8px; margin-top: 8px; }
+    
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100,100,120,0.5); }
+  </style>
+</head>
+<body>
+  <div class="title-bar">
+    <div class="title-bar-left">
+      <div class="logo">AI</div>
+      <div>
+        <div class="title">Undetectable Overlay</div>
+        <div class="subtitle">NVIDIA NIM • Zero detection</div>
+      </div>
+    </div>
+    <div class="title-bar-right">
+      <div class="status-indicator">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">Connecting...</span>
+      </div>
+      <div class="status-indicator">
+        <span class="status-dot ghost" id="ghostDot"></span>
+        <span id="ghostText">Ghost: ON</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="chat-area" id="chatArea">
+    <div class="empty-state" id="emptyState">
+      <div class="icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></div>
+      <h3>Undetectable AI Overlay</h3>
+      <p>Zero browser detection. Copy a question or screenshot, then press <strong>Ctrl+Shift+V</strong>.</p>
+      <div class="hotkey-hint">Ctrl+Shift+Space = Toggle | Ctrl+Shift+V = Send clipboard | Ctrl+Shift+X = Ghost</div>
+    </div>
+  </div>
+
+  <script>
+    let isStreaming = false;
+
+    // DOM
+    const chatArea = document.getElementById('chatArea');
+    const emptyState = document.getElementById('emptyState');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const ghostDot = document.getElementById('ghostDot');
+    const ghostText = document.getElementById('ghostText');
+
+    // Clipboard — read in the MAIN process (Electron clipboard API).
+    // navigator.clipboard only works when the window is focused, but the
+    // overlay is hidden/unfocused by design, so we never read it here.
+    async function handleClipboardPayload(payload) {
+      if (!payload) { addSystemMessage('Could not read clipboard'); return; }
+      if (payload.imageDataUrl) {
+        console.log('[Clipboard] Image payload received');
+        await sendVoiceMessage(payload.text?.trim() || '', payload.imageDataUrl, payload.imageType || 'image/png');
+      } else if (payload.text?.trim()) {
+        console.log('[Clipboard] Text payload:', payload.text.substring(0, 50));
+        await sendVoiceMessage(payload.text.trim());
+      } else {
+        addSystemMessage('Clipboard is empty — copy some text or an image first');
+      }
+    }
+
+    // Global hotkey (main process) pushes clipboard data here — no focus needed
+    window.electronAPI?.onClipboardData?.(handleClipboardPayload);
+
+    // Status
+    async function checkStatus() {
+      try {
+        const s = await window.electronAPI?.getStatus?.();
+        if (s) {
+          statusDot.classList.toggle('offline', !s.apiConfigured);
+          statusText.textContent = s.apiConfigured ? 'NIM Ready' : 'API Key Missing';
+          ghostDot.classList.toggle('offline', !s.ghostMode);
+          ghostText.textContent = s.ghostMode ? 'Ghost: ON' : 'Ghost: OFF';
+        }
+      } catch { statusDot.classList.add('offline'); statusText.textContent = 'Disconnected'; }
+    }
+
+    // ---- Auto-scroll: always keep the newest message in view ----
+    function scrollToBottom() {
+      // Set now, then again after layout paints (long text / images grow the list).
+      chatArea.scrollTop = chatArea.scrollHeight;
+      requestAnimationFrame(() => { chatArea.scrollTop = chatArea.scrollHeight; });
+      setTimeout(() => { chatArea.scrollTop = chatArea.scrollHeight; }, 60);
+      setTimeout(() => { chatArea.scrollTop = chatArea.scrollHeight; }, 250);
+    }
+
+    // Safety net: any DOM change in the chat re-pins to the bottom, so the
+    // latest AI response is always visible without the user interacting.
+    new MutationObserver(() => scrollToBottom())
+      .observe(chatArea, { childList: true, subtree: true, characterData: true });
+
+    // Re-pin when the overlay regains focus/visibility.
+    window.addEventListener('focus', scrollToBottom);
+
+    // Messages
+    function addMessage(role, content, streaming = false, imageDataUrl = null) {
+      emptyState.style.display = 'none';
+      const div = document.createElement('div');
+      div.className = `message ${role}`;
+      const imgHtml = imageDataUrl
+        ? `<img src="${imageDataUrl}" alt="clipboard image" style="max-width:220px;max-height:220px;border-radius:8px;margin-top:8px;display:block;">`
+        : '';
+      div.innerHTML = `<div class="avatar">${role==='user'?'You':'AI'}</div><div class="message-content"><div class="message-bubble">${escapeHtml(content)}${imgHtml}${streaming?'<span class="streaming-cursor"></span>':''}</div><div class="message-time">${new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</div></div>`;
+      chatArea.appendChild(div);
+      const img = div.querySelector('img');
+      if (img) img.addEventListener('load', scrollToBottom); // re-scroll after image decodes
+      scrollToBottom();
+      return div.querySelector('.message-bubble');
+    }
+    function addSystemMessage(t) { const d=document.createElement('div'); d.style.cssText='text-align:center;color:var(--text-muted);font-size:11px;padding:6px;'; d.textContent=t; chatArea.appendChild(d); scrollToBottom(); }
+    function escapeHtml(t) { const d=document.createElement('div'); d.textContent=t; return d.innerHTML; }
+
+    // Convert common LaTeX math to readable Unicode/plain text so answers don't
+    // show up as raw backslash commands and braces.
+    function mathToText(s) {
+      const map = {
+        '\\times': '×', '\\cdot': '·', '\\div': '÷', '\\pm': '±',
+        '\\leq': '≤', '\\le': '≤', '\\geq': '≥', '\\ge': '≥', '\\neq': '≠', '\\ne': '≠',
+        '\\approx': '≈', '\\equiv': '≡', '\\infty': '∞',
+        '\\rightarrow': '→', '\\to': '→', '\\leftarrow': '←', '\\Rightarrow': '⇒', '\\implies': '⇒',
+        '\\sum': 'Σ', '\\prod': '∏', '\\int': '∫', '\\partial': '∂', '\\pi': 'π', '\\angle': '∠', '\\triangle': '△',
+        '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\delta': 'Δ', '\\theta': 'θ', '\\lambda': 'λ', '\\mu': 'μ', '\\sigma': 'σ', '\\omega': 'ω',
+        '\\degree': '°', '\\circ': '°'
+      };
+      s = s.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '($1)/($2)');
+      s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)');
+      s = s.replace(/\\text\s*\{([^{}]*)\}/g, '$1');
+      s = s.replace(/\\(?:mathrm|mathbf|mathit)\s*\{([^{}]*)\}/g, '$1');
+      for (const k in map) s = s.split(k).join(map[k]);
+      s = s.replace(/\\[,;:!]/g, ' ');                       // spacing macros
+      s = s.replace(/\\left|\\right/g, '');                  // sizing macros
+      s = s.replace(/\$\$?/g, '');                           // $ and $$ delimiters
+      s = s.replace(/\\[()\[\]]/g, '');                      // \( \) \[ \]
+      s = s.replace(/\\[a-zA-Z]+/g, '');                     // leftover commands
+      s = s.replace(/[{}]/g, '');                            // leftover braces
+      return s;
+    }
+
+    // Minimal, XSS-safe Markdown renderer (escape first, then decorate).
+    function renderRichText(text) {
+      let s = escapeHtml(String(text ?? ''));
+      const blocks = [];
+      const inlines = [];
+
+      // Fenced code blocks -> placeholders
+      s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_m, code) => {
+        const i = blocks.push('<pre class="code"><code>' + code.replace(/\n$/, '') + '</code></pre>') - 1;
+        return '\u0000B' + i + '\u0000';
+      });
+      // Inline code -> placeholders
+      s = s.replace(/`([^`]+)`/g, (_m, code) => {
+        const i = inlines.push('<code>' + code + '</code>') - 1;
+        return '\u0000I' + i + '\u0000';
+      });
+
+      s = mathToText(s);
+
+      s = s.replace(/^\s{0,3}#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+      s = s.replace(/^\s*---+\s*$/gm, '<hr>');
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+
+      s = s.replace(/\u0000I(\d+)\u0000/g, (_m, i) => inlines[+i] ?? '');
+      s = s.replace(/\u0000B(\d+)\u0000/g, (_m, i) => blocks[+i] ?? '');
+      return s;
+    }
+
+    async function sendVoiceMessage(text, imageBase64 = null, imageType = null) {
+      if (!text?.trim() && !imageBase64) return;
+      addMessage('user', text || (imageBase64 ? '' : '[Empty]'), false, imageBase64 || null);
+      const bubble = addMessage('assistant', '', true);
+      isStreaming = true;
+      try {
+        const r = await window.electronAPI?.aiChat?.(text, imageBase64, imageType);
+        if (bubble) { bubble.innerHTML = renderRichText(r || 'No response'); scrollToBottom(); }
+      } catch (e) { if (bubble) { bubble.innerHTML = `<span style="color:var(--danger)">Error: ${escapeHtml(String(e))}</span>`; scrollToBottom(); } }
+      finally { isStreaming = false; }
+    }
+
+    // Init
+    checkStatus();
+    setInterval(checkStatus, 30000);
+  </script>
+</body>
+</html>
