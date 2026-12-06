@@ -388,7 +388,7 @@ const WIN32 = {
 let overlayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isOverlayVisible = false;
-let clickThroughEnabled = true;      // Ghost mode (click-through)
+let clickThroughEnabled = false;     // Ghost mode (click-through) - OFF by default (no lag)
 let autoShowInterval: NodeJS.Timer | null = null;
 let stealthInterval: NodeJS.Timer | null = null;
 let lastActiveWindow = '';
@@ -851,7 +851,7 @@ function createOverlayWindow(): BrowserWindow {
 
   // GHOST MODE (click-through) — only enabled when overlay is visible
   // to avoid cursor lag from permanent hit-testing through always-on-top window
-  clickThroughEnabled = true;
+  clickThroughEnabled = false;
 
   // The overlay is a standalone static page.
   const fs = require('fs');
