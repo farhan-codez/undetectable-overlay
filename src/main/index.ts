@@ -19,8 +19,6 @@ function startHttpServer(): void {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Content-Type', 'application/json');
     
-    console.log(`[HTTP] ${req.method} ${req.url}`);
-    
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -31,13 +29,20 @@ function startHttpServer(): void {
     const pathname = url.pathname;
     
     try {
+      const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB
       let body = '';
+      let received = 0;
       for await (const chunk of req) {
+        received += chunk.length;
+        if (received > MAX_BODY_BYTES) {
+          res.writeHead(413);
+          res.end(JSON.stringify({ success: false, error: 'Request body too large' }));
+          req.destroy();
+          return;
+        }
         body += chunk;
       }
-      console.log(`[HTTP] Body length: ${body.length}`);
       const data = body ? JSON.parse(body) : {};
-      console.log(`[HTTP] Parsed data keys: ${Object.keys(data).join(', ')}`);
       
       let result: any = { success: false, error: 'Not found' };
       
@@ -227,23 +232,19 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
           break;
           
         case '/api/pdf/upload':
-          console.log('[HTTP] Processing PDF upload...');
           if (req.method !== 'POST') {
             result = { success: false, error: 'POST required' };
             break;
           }
           // Expect JSON: { filename, pages: [{ page, text }] }
-          if (!data.pages || !data.filename) {
+          if (!Array.isArray(data.pages) || !data.filename) {
             result = { success: false, error: 'pages and filename required' };
             break;
           }
           try {
-            console.log('[HTTP] Calling handlePDFUpload...');
-            const uploadResult = handlePDFUpload(data.pages, data.filename);
-            console.log('[HTTP] handlePDFUpload returned:', uploadResult);
-            result = uploadResult;
+            result = handlePDFUpload(data.pages, data.filename);
           } catch (e: any) {
-            console.error('[HTTP] handlePDFUpload error:', e);
+            console.error('[HTTP] PDF upload error:', e);
             result = { success: false, error: e.message };
           }
           break;
@@ -634,24 +635,28 @@ const MAX_CONTEXT_CHUNKS = 5;
 
 function chunkText(text: string, page: number): PDFChunk[] {
   const chunks: PDFChunk[] = [];
-  if (text.length <= CHUNK_OVERLAP) {
-    // Text is too short to chunk meaningfully
-    if (text.trim().length > 100) {
-      chunks.push({ text: text.trim(), page, index: 0 });
+  const content = text.trim();
+  if (content.length === 0) return chunks;
+
+  // Whole page fits in one chunk.
+  if (content.length <= CHUNK_SIZE) {
+    if (content.length > 100) {
+      chunks.push({ text: content, page, index: 0 });
     }
     return chunks;
   }
+
   let start = 0;
-  let index = 0;
-  while (start < text.length) {
-    const end = Math.min(start + CHUNK_SIZE, text.length);
-    const chunkText = text.slice(start, end).trim();
-    if (chunkText.length > 100) {
-      chunks.push({ text: chunkText, page, index: chunks.length });
+  while (start < content.length) {
+    const end = Math.min(start + CHUNK_SIZE, content.length);
+    const piece = content.slice(start, end);
+    if (piece.length > 100) {
+      chunks.push({ text: piece, page, index: chunks.length });
     }
+    // Reached the end: stop. Without this the overlap would pin `start`
+    // at (length - CHUNK_OVERLAP) forever and loop until the heap dies.
+    if (end >= content.length) break;
     start = end - CHUNK_OVERLAP;
-    if (start >= text.length) break;
-    index++;
   }
   return chunks;
 }
