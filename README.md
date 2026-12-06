@@ -101,7 +101,7 @@ npm run dev
 
 Automated harness (`tools/zero-detect-test.py`) confirms:
 - 5 overlay show/hide cycles → **0 events** (focus, visibility, mouse, hotkey)
-- Real OS-level `Ctrl+Shift+Space` ×2 → overlay toggles, **0 keydowns** reach page
+- Real OS-level `Ctrl+Shift+Space` �--2 → overlay toggles, **0 keydowns** reach page
 - Page interaction (click, scroll, mouse move) with overlay visible → **0 events**
 
 Run it yourself:
