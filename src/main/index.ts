@@ -211,6 +211,16 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
           });
           result = { success: true, message: 'Created separate test window at 100,100' };
           break;
+
+        case '/api/debug/ai-chat':
+          // Test AI chat with image (for verifying downscaling + retry)
+          if (data.imageBase64) {
+            const response = await callNimApi(data.prompt || 'What do you see? Be brief.', data.imageBase64, data.imageType || 'image/png');
+            result = { success: true, response };
+          } else {
+            result = { success: false, error: 'imageBase64 required' };
+          }
+          break;
           
         default:
           res.writeHead(404);
@@ -549,42 +559,53 @@ const VISION_MODELS = new Set<string>([
   'moonshotai/kimi-k3.1-pro',
 ]);
 const DEFAULT_VISION_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const FALLBACK_VISION_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b'; // fast fallback
 
-async function callNimApi(prompt: string, imageBase64?: string, imageType?: string): Promise<string> {
+async function callNimApi(
+  prompt: string,
+  imageBase64?: string,
+  imageType?: string,
+  attempt = 0
+): Promise<string> {
   const { nim } = CONFIG;
   if (nim.apiKey === 'YOUR_API_KEY_HERE') {
     return `⚠️ NVIDIA API key not set. Get free key at: https://build.nvidia.com/explore/discover`;
   }
+
+  // Determine model: use fallback on retry
+  const isVisionModel = VISION_MODELS.has(nim.model);
+  let effectiveModel = imageBase64 && !isVisionModel ? DEFAULT_VISION_MODEL : nim.model;
+  if (attempt > 0 && imageBase64) effectiveModel = FALLBACK_VISION_MODEL;
+  if (imageBase64 && !isVisionModel && attempt === 0) {
+    console.log(`[NIM] Image request — using vision model ${effectiveModel} (selected: ${nim.model})`);
+  }
+  if (attempt > 0) {
+    console.log(`[NIM] Retry ${attempt} — using fallback model ${effectiveModel}`);
+  }
+
+  const systemPrompt =
+    'You are a fast, accurate assistant. Read the question (and image, if any) carefully and answer it directly. ' +
+    'Start with the final answer, then a brief explanation. Be concise and correct. ' +
+    'Use plain text: do not use LaTeX, Markdown code fences, or heavy formatting. ' +
+    'For multiple-choice questions, state the correct option letter and its text.';
+
+  const messages: any[] = [
+    { role: 'system', content: systemPrompt }
+  ];
+
+  if (imageBase64) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt || 'Read the question in this image and answer it.' },
+        { type: 'image_url', image_url: { url: imageBase64 } }
+      ]
+    });
+  } else {
+    messages.push({ role: 'user', content: prompt });
+  }
+
   try {
-    const systemPrompt =
-      'You are a fast, accurate assistant. Read the question (and image, if any) carefully and answer it directly. ' +
-      'Start with the final answer, then a brief explanation. Be concise and correct. ' +
-      'Use plain text: do not use LaTeX, Markdown code fences, or heavy formatting. ' +
-      'For multiple-choice questions, state the correct option letter and its text.';
-
-    const messages: any[] = [
-      { role: 'system', content: systemPrompt }
-    ];
-
-    if (imageBase64) {
-      // Vision model message format (image + optional text prompt)
-      messages.push({
-        role: 'user',
-        content: [
-          { type: 'text', text: prompt || 'Read the question in this image and answer it.' },
-          { type: 'image_url', image_url: { url: imageBase64 } }
-        ]
-      });
-    } else {
-      messages.push({ role: 'user', content: prompt });
-    }
-
-    const isVisionModel = VISION_MODELS.has(nim.model);
-    const effectiveModel = imageBase64 && !isVisionModel ? DEFAULT_VISION_MODEL : nim.model;
-    if (imageBase64 && !isVisionModel) {
-      console.log(`[NIM] Image request — using vision model ${effectiveModel} (selected: ${nim.model})`);
-    }
-
     const response = await fetch(`${nim.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${nim.apiKey}`, 'Content-Type': 'application/json' },
@@ -596,7 +617,17 @@ async function callNimApi(prompt: string, imageBase64?: string, imageType?: stri
         top_p: nim.topP,
       }),
     });
-    if (!response.ok) throw new Error(`NIM API ${response.status}: ${await response.text()}`);
+
+    if (!response.ok) {
+      const errText = await response.text();
+      // Retry on 503/504/429/timeout (attempt 0 only)
+      if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) {
+        console.log(`[NIM] ${response.status} — retrying with fallback...`);
+        return callNimApi(prompt, imageBase64, imageType, 1);
+      }
+      throw new Error(`NIM API ${response.status}: ${errText}`);
+    }
+
     const data = await response.json();
     const choice = data.choices?.[0];
     const content = (choice?.message?.content || '').trim();
@@ -611,6 +642,11 @@ async function callNimApi(prompt: string, imageBase64?: string, imageType?: stri
     console.log(`[NIM] ${effectiveModel} → ${content.length} chars (finish=${choice?.finish_reason})`);
     return content;
   } catch (error: any) {
+    // Retry on network/timeout errors (attempt 0 only)
+    if (attempt === 0 && (error.code === 'ETIMEDOUT' || error.code === 'ECONNRESET' || error.message.includes('timeout'))) {
+      console.log(`[NIM] Network error — retrying with fallback...`);
+      return callNimApi(prompt, imageBase64, imageType, 1);
+    }
     console.log('[NIM] Error:', error.message);
     return `Error: ${error.message}`;
   }
@@ -863,11 +899,39 @@ function updateTrayMenu(): void {
 // Reads the OS clipboard in the MAIN process. Electron's clipboard API works
 // regardless of window focus/visibility, unlike navigator.clipboard in the
 // renderer (which fails when the overlay is hidden or unfocused).
+// ============================================================
+// IMAGE DOWNSCALING (max 1600px longest side, JPEG q=0.85)
+// ============================================================
+function downscaleImage(dataUrl: string, maxDim = 1600, quality = 0.85): string {
+  try {
+    const base64 = dataUrl.split(',')[1];
+    if (!base64) return dataUrl;
+    const buf = Buffer.from(base64, 'base64');
+    const img = nativeImage.createFromBuffer(buf);
+    if (img.isEmpty()) return dataUrl;
+
+    const { width, height } = img.getSize();
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    if (scale >= 1) return dataUrl; // already small enough
+
+    const newW = Math.round(width * scale);
+    const newH = Math.round(height * scale);
+    const resized = img.resize({ width: newW, height: newH, quality: 'good' });
+    const jpeg = resized.toJPEG(Math.round(quality * 100));
+    return `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+  } catch (e: any) {
+    console.log('[Downscale] Failed, using original:', e.message);
+    return dataUrl;
+  }
+}
+
 function readClipboardPayload(): { text?: string; imageDataUrl?: string; imageType?: string } {
   const text = clipboard.readText() || '';
   const image = clipboard.readImage();
   if (image && !image.isEmpty()) {
-    return { text, imageDataUrl: image.toDataURL(), imageType: 'image/png' };
+    const dataUrl = image.toDataURL();
+    const downscaled = downscaleImage(dataUrl);
+    return { text, imageDataUrl: downscaled, imageType: 'image/jpeg' };
   }
   return { text };
 }
