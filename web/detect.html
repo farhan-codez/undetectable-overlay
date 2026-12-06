@@ -207,10 +207,10 @@
     counts[key]++;
     renderCounts();
     const isBad = key !== 'focus' && key !== 'focusin'; // focus events on startup are informational
-    log(`${key}${detail ? ' — ' + detail : ''}`, key === 'hotkey' || key === 'visibilitychange' || key === 'blur' ? 'bad' : '');
+    log(`${key}${detail ? ' - ' + detail : ''}`, key === 'hotkey' || key === 'visibilitychange' || key === 'blur' ? 'bad' : '');
     if (!running && lastResult) {
       lastResult = null;
-      setBanner('stale', 'New event detected after the run — rerun to get a valid result.', `Latest: ${key}`);
+      setBanner('stale', 'New event detected after the run - rerun to get a valid result.', `Latest: ${key}`);
       reportEl.textContent = '';
     }
   }
@@ -329,10 +329,10 @@
       lastResult = { pass, counts: { ...counts }, startFocus, endFocus, startVis, endVis, endVisible: end.visible, at: new Date().toISOString() };
       log('RUN end');
       if (pass) {
-        setBanner('pass', `PASS — 0 events across ${CYCLES} show/hide cycles.`,
+        setBanner('pass', `PASS - 0 events across ${CYCLES} show/hide cycles.`,
           'No focus, visibility, or mouse events leaked. Overlay ended hidden.');
       } else {
-        setBanner('fail', `FAIL — ${offenders.length} event type(s) fired.`,
+        setBanner('fail', `FAIL - ${offenders.length} event type(s) fired.`,
           offenders.map(([k, v]) => `${k}=${v}`).join(', ') + (end.visible ? ' | overlay ended visible' : ''));
       }
       reportEl.textContent = buildReport();

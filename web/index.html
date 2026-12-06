@@ -134,15 +134,15 @@
         <div class="setting-row" id="pdfEmptyState">
           <div class="setting-info">
             <div class="setting-label">No PDF loaded</div>
-            <div class="setting-desc">Upload a PDF to enable RAG — AI will answer using the document as context</div>
+            <div class="setting-desc">Upload a PDF to enable RAG - AI will answer using the document as context</div>
           </div>
           <input type="file" accept=".pdf" id="pdfFileInput" style="display: none;">
           <button class="btn btn-primary" id="pdfUploadBtn">Upload PDF</button>
         </div>
         <div class="setting-row" id="pdfLoadedState" style="display: none;">
           <div class="setting-info">
-            <div class="setting-label" id="pdfFilename">—</div>
-            <div class="setting-desc"><span id="pdfStats">—</span></div>
+            <div class="setting-label" id="pdfFilename">-</div>
+            <div class="setting-desc"><span id="pdfStats">-</span></div>
           </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-secondary" id="pdfTestBtn">Test Query</button>
@@ -168,7 +168,7 @@
       <div class="section-title"><div class="icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="2" width="18" height="18" rx="2"></rect><path d="M3 10h18"></path></svg></div><h2>Global Hotkeys (OS-Level, Undetectable)</h2></div>
       <div class="hotkey-list">
         <div class="hotkey-item"><div class="hotkey-keys"><kbd class="kbd">Ctrl</kbd><kbd class="kbd">Shift</kbd><kbd class="kbd">Space</kbd></div><div class="hotkey-desc">Toggle overlay visibility</div></div>
-        <div class="hotkey-item"><div class="hotkey-keys"><kbd class="kbd">Ctrl</kbd><kbd class="kbd">Shift</kbd><kbd class="kbd">V</kbd></div><div class="hotkey-desc">Send clipboard (text + image) to AI — works hidden</div></div>
+        <div class="hotkey-item"><div class="hotkey-keys"><kbd class="kbd">Ctrl</kbd><kbd class="kbd">Shift</kbd><kbd class="kbd">V</kbd></div><div class="hotkey-desc">Send clipboard (text + image) to AI - works hidden</div></div>
         <div class="hotkey-item"><div class="hotkey-keys"><kbd class="kbd">Ctrl</kbd><kbd class="kbd">Shift</kbd><kbd class="kbd">X</kbd></div><div class="hotkey-desc">Toggle ghost mode (click-through)</div></div>
         <div class="hotkey-item"><div class="hotkey-keys"><kbd class="kbd">Ctrl</kbd><kbd class="kbd">Shift</kbd><kbd class="kbd">Z</kbd></div><div class="hotkey-desc">Alternative toggle</div></div>
       </div>
@@ -179,8 +179,8 @@
     </div>
 
     <div class="footer">
-      Undetectable AI Overlay — Powered by NVIDIA NIM • 
-      <a href="https://build.nvidia.com/explore/discover" target="_blank">Get Free API Key</a> • 
+      Undetectable AI Overlay - Powered by NVIDIA NIM • 
+      <a href="https://build.nvidia.com/explore/discover" target="_blank">Get Free API Key</a>
       <a href="https://github.com/Rkcr7/Aura-AI" target="_blank"></a>
     </div>
   </div>
@@ -209,10 +209,10 @@
 
     // Available models (verified to exist and be accessible on this NIM account)
     const AVAILABLE_MODELS = [
-      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL', desc: 'Default — fast, high quality, reads text & images', vision: true },
-      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', desc: 'Text-only — fastest for plain questions' },
-      { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', desc: 'Text-only flagship — highest quality, slower' },
-      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', desc: 'Vision + reasoning — powerful but slow', vision: true },
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL', desc: 'Default - fast, high quality, reads text & images', vision: true },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', desc: 'Text-only - fastest for plain questions' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', desc: 'Text-only flagship - highest quality, slower' },
+      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', desc: 'Vision + reasoning - powerful but slow', vision: true },
       { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', desc: 'Multimodal, 1M context (may be busy)', vision: true },
     ];
 
@@ -360,7 +360,8 @@
       try {
         // Parse PDF using pdfjs-dist (browser-compatible)
         const pdfjsLib = await import('../../node_modules/pdfjs-dist/build/pdf.mjs');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.mjs';
+        // Use local worker from public folder (matches installed version 6.5.438)
+        pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         const pages = [];
