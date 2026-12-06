@@ -656,8 +656,8 @@ function createOverlayWindow(): BrowserWindow {
   window.setContentProtection(true);
   captureProtectionApplied = true;
 
-  // GHOST MODE (click-through) via Electron native API
-  window.setIgnoreMouseEvents(true, { forward: true });
+  // GHOST MODE (click-through) — only enabled when overlay is visible
+  // to avoid cursor lag from permanent hit-testing through always-on-top window
   clickThroughEnabled = true;
 
   // The overlay is a standalone static page.
@@ -684,6 +684,12 @@ function showOverlay(): void {
   
   console.log('[showOverlay] Showing overlay via Electron');
   overlayWindow!.show(); // Electron native show
+  
+  // Enable click-through only when visible to avoid cursor lag
+  if (clickThroughEnabled && overlayWindow) {
+    overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  }
+  
   isOverlayVisible = true;
   updateTrayMenu();
 }
@@ -691,6 +697,10 @@ function showOverlay(): void {
 function hideOverlay(): void {
   if (overlayWindow) {
     console.log('[hideOverlay] Hiding overlay via Electron');
+    
+    // Disable click-through when hidden to restore normal cursor
+    overlayWindow.setIgnoreMouseEvents(false);
+    
     overlayWindow!.hide(); // Electron native hide
     isOverlayVisible = false;
     updateTrayMenu();
@@ -714,7 +724,8 @@ function moveOverlay(x: number, y: number): void {
 
 function setGhostModeOverlay(enabled: boolean): void {
   clickThroughEnabled = enabled;
-  if (overlayWindow) {
+  if (overlayWindow && isOverlayVisible) {
+    // Only apply click-through when overlay is actually visible
     if (enabled) {
       overlayWindow.setIgnoreMouseEvents(true, { forward: true });
     } else {
