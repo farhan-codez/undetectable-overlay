@@ -127,6 +127,42 @@
       <div class="model-grid" id="modelGrid"></div>
     </div>
 
+    <!-- PDF RAG -->
+    <div class="section">
+      <div class="section-title"><div class="icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div><h2>PDF Knowledge Base (RAG)</h2></div>
+      <div id="pdfSection">
+        <div class="setting-row" id="pdfEmptyState">
+          <div class="setting-info">
+            <div class="setting-label">No PDF loaded</div>
+            <div class="setting-desc">Upload a PDF to enable RAG — AI will answer using the document as context</div>
+          </div>
+          <input type="file" accept=".pdf" id="pdfFileInput" style="display: none;">
+          <button class="btn btn-primary" id="pdfUploadBtn">Upload PDF</button>
+        </div>
+        <div class="setting-row" id="pdfLoadedState" style="display: none;">
+          <div class="setting-info">
+            <div class="setting-label" id="pdfFilename">—</div>
+            <div class="setting-desc"><span id="pdfStats">—</span></div>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-secondary" id="pdfTestBtn">Test Query</button>
+            <button class="btn btn-danger" id="pdfClearBtn">Clear PDF</button>
+          </div>
+        </div>
+        <div id="pdfTestArea" style="display: none; margin-top: 16px; padding: 16px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: var(--radius);">
+          <div class="setting-info" style="margin-bottom: 12px;">
+            <div class="setting-label">Test Query</div>
+            <div class="setting-desc">Ask a question to test PDF retrieval</div>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="pdfTestQuery" placeholder="e.g., What does the document say about...?" style="flex: 1; padding: 10px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text);">
+            <button class="btn btn-primary" id="pdfRunTestBtn">Run Test</button>
+          </div>
+          <div id="pdfTestResult" style="margin-top: 12px; padding: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; color: var(--text-muted); min-height: 60px; white-space: pre-wrap;"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Global Hotkeys Reference -->
     <div class="section">
       <div class="section-title"><div class="icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="2" width="18" height="18" rx="2"></rect><path d="M3 10h18"></path></svg></div><h2>Global Hotkeys (OS-Level, Undetectable)</h2></div>
@@ -272,9 +308,116 @@
     // Init
     renderModels();
     checkStatus();
+    checkPDFStatus();
     setInterval(checkStatus, 10000);
+    setInterval(checkPDFStatus, 30000);
 
-    // Add toast styles
+    // PDF handling
+    const pdfFileInput = document.getElementById('pdfFileInput');
+    const pdfUploadBtn = document.getElementById('pdfUploadBtn');
+    const pdfClearBtn = document.getElementById('pdfClearBtn');
+    const pdfTestBtn = document.getElementById('pdfTestBtn');
+    const pdfRunTestBtn = document.getElementById('pdfRunTestBtn');
+    const pdfTestQuery = document.getElementById('pdfTestQuery');
+    const pdfTestArea = document.getElementById('pdfTestArea');
+    const pdfTestResult = document.getElementById('pdfTestResult');
+    const pdfEmptyState = document.getElementById('pdfEmptyState');
+    const pdfLoadedState = document.getElementById('pdfLoadedState');
+    const pdfFilename = document.getElementById('pdfFilename');
+    const pdfStats = document.getElementById('pdfStats');
+
+    pdfUploadBtn.addEventListener('click', () => pdfFileInput.click());
+    pdfFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      if (file.type !== 'application/pdf') {
+        addToast('Please select a PDF file');
+        return;
+      }
+      pdfUploadBtn.disabled = true;
+      pdfUploadBtn.textContent = 'Uploading...';
+      try {
+        const base64 = await fileToBase64(file);
+        const result = await apiCall('/pdf/upload', { method: 'POST', body: { filename: file.name, base64 } });
+        if (result?.success) {
+          addToast(`PDF loaded: ${result.filename} (${result.pages} pages, ${result.chunks} chunks)`);
+          updatePDFUI(true, result);
+        } else {
+          addToast('Upload failed: ' + (result.error || 'Unknown error'));
+        }
+      } catch (e) {
+        addToast('Upload error: ' + e.message);
+      } finally {
+        pdfUploadBtn.disabled = false;
+        pdfUploadBtn.textContent = 'Upload PDF';
+        e.target.value = '';
+      }
+    });
+
+    pdfClearBtn.addEventListener('click', async () => {
+      const result = await apiCall('/pdf/clear', { method: 'POST' });
+      if (result?.success) {
+        addToast('PDF cleared');
+        updatePDFUI(false);
+      }
+    });
+
+    pdfTestBtn.addEventListener('click', () => {
+      pdfTestArea.style.display = pdfTestArea.style.display === 'none' ? 'block' : 'none';
+    });
+
+    pdfRunTestBtn.addEventListener('click', async () => {
+      const query = pdfTestQuery.value.trim();
+      if (!query) return;
+      pdfRunTestBtn.disabled = true;
+      pdfRunTestBtn.textContent = 'Running...';
+      pdfTestResult.textContent = 'Loading...';
+      const result = await apiCall('/pdf/test', { method: 'POST', body: { query } });
+      pdfRunTestBtn.disabled = false;
+      pdfRunTestBtn.textContent = 'Run Test';
+      if (result?.success) {
+        pdfTestResult.textContent = JSON.stringify(result.chunks, null, 2);
+      } else {
+        pdfTestResult.textContent = 'Error: ' + (result.error || 'Unknown');
+      }
+    });
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function checkPDFStatus() {
+      const result = await apiCall('/pdf/status');
+      if (result?.success && result.loaded) {
+        updatePDFUI(true, result);
+      } else {
+        updatePDFUI(false);
+      }
+    }
+
+    function updatePDFUI(loaded, data = {}) {
+      if (loaded) {
+        pdfEmptyState.style.display = 'none';
+        pdfLoadedState.style.display = 'flex';
+        pdfFilename.textContent = data.filename || 'Unknown';
+        pdfStats.textContent = `${data.pages} pages • ${data.chunks} chunks • ${formatBytes(data.totalChars)}`;
+      } else {
+        pdfEmptyState.style.display = 'flex';
+        pdfLoadedState.style.display = 'none';
+        pdfTestArea.style.display = 'none';
+      }
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
     const style = document.createElement('style');
     style.textContent = `
       @keyframes slideIn { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }

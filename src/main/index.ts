@@ -222,6 +222,43 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
           }
           break;
           
+        case '/api/pdf/upload':
+          if (req.method !== 'POST') {
+            result = { success: false, error: 'POST required' };
+            break;
+          }
+          // Expect JSON: { filename, pages: [{ page, text }] }
+          if (!data.pages || !data.filename) {
+            result = { success: false, error: 'pages and filename required' };
+            break;
+          }
+          try {
+            const uploadResult = handlePDFUpload(data.pages, data.filename);
+            result = uploadResult;
+          } catch (e: any) {
+            result = { success: false, error: e.message };
+          }
+          break;
+          
+        case '/api/pdf/status':
+          result = { success: true, ...getPDFStatus() };
+          break;
+          
+        case '/api/pdf/clear':
+          clearPDF();
+          result = { success: true, message: 'PDF cleared' };
+          break;
+          
+        case '/api/pdf/test':
+          // Test query with current PDF context
+          if (!data.query) {
+            result = { success: false, error: 'query required' };
+            break;
+          }
+          const chunks = findRelevantChunks(data.query);
+          result = { success: true, chunks: chunks.map(c => ({ page: c.page, preview: c.text.slice(0, 200) })) };
+          break;
+          
         default:
           res.writeHead(404);
           res.end(JSON.stringify({ success: false, error: 'Not found' }));
@@ -561,6 +598,119 @@ const VISION_MODELS = new Set<string>([
 const DEFAULT_VISION_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 const FALLBACK_VISION_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b'; // fast fallback
 
+// ============================================================
+// PDF RAG (Retrieval-Augmented Generation) - state only
+// ============================================================
+// Parsing happens in renderer (web UI) where pdf-parse works.
+// Main process only stores chunks and does retrieval.
+
+interface PDFChunk {
+  text: string;
+  page: number;
+  index: number;
+}
+
+interface PDFState {
+  chunks: PDFChunk[];
+  filename: string;
+  pages: number;
+  totalChars: number;
+  uploadedAt: number;
+}
+
+let pdfState: PDFState | null = null;
+
+const CHUNK_SIZE = 1500;
+const CHUNK_OVERLAP = 200;
+const MAX_CONTEXT_CHUNKS = 5;
+
+function chunkText(text: string, page: number): PDFChunk[] {
+  const chunks: PDFChunk[] = [];
+  let start = 0;
+  let index = 0;
+  while (start < text.length) {
+    const end = Math.min(start + CHUNK_SIZE, text.length);
+    const chunkText = text.slice(start, end).trim();
+    if (chunkText.length > 100) {
+      chunks.push({ text: chunkText, page, index: chunks.length });
+    }
+    start = end - CHUNK_OVERLAP;
+    if (start >= text.length) break;
+    index++;
+  }
+  return chunks;
+}
+
+function chunkPages(pages: { page: number; text: string }[]): PDFChunk[] {
+  const allChunks: PDFChunk[] = [];
+  for (const { page, text } of pages) {
+    allChunks.push(...chunkText(text, page));
+  }
+  return allChunks;
+}
+
+function clearPDF(): void {
+  pdfState = null;
+  console.log('[PDF] Cleared');
+}
+
+function getPDFStatus() {
+  if (!pdfState) return { loaded: false };
+  return {
+    loaded: true,
+    filename: pdfState.filename,
+    pages: pdfState.pages,
+    chunks: pdfState.chunks.length,
+    totalChars: pdfState.totalChars,
+    uploadedAt: pdfState.uploadedAt,
+  };
+}
+
+function handlePDFUpload(pages: { page: number; text: string }[], filename: string): { success: boolean; error?: string; state?: any } {
+  try {
+    const chunks: PDFChunk[] = [];
+    for (const { page, text } of pages) {
+      const pageChunks = chunkText(text, page);
+      chunks.push(...pageChunks);
+    }
+    pdfState = {
+      chunks,
+      filename,
+      pages: pages.length,
+      totalChars: pages.reduce((sum, p) => sum + p.text.length, 0),
+      uploadedAt: Date.now(),
+    };
+    console.log(`[PDF] Stored ${pages.length} pages, ${chunks.length} chunks`);
+    return { success: true, state: getPDFStatus() };
+  } catch (e: any) {
+    console.error('[PDF] Upload failed:', e.message);
+    return { success: false, error: e.message };
+  }
+}
+
+// Simple keyword search (BM25-lite) to find relevant chunks
+function findRelevantChunks(query: string, maxChunks = 5): any[] {
+  if (!pdfState || pdfState.chunks.length === 0) return [];
+  const queryWords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+  if (queryWords.length === 0) return [];
+  
+  const scored = pdfState.chunks.map(chunk => {
+    const text = chunk.text.toLowerCase();
+    let score = 0;
+    for (const word of queryWords) {
+      const matches = text.split(word).length - 1;
+      score += matches;
+    }
+    return { chunk, score };
+  });
+  
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 5).filter(s => s.score > 0).map(s => s.chunk);
+}
+
+// ============================================================
+// NIM API CALL (with PDF context injection)
+// ============================================================
 async function callNimApi(
   prompt: string,
   imageBase64?: string,
@@ -583,11 +733,18 @@ async function callNimApi(
     console.log(`[NIM] Retry ${attempt} — using fallback model ${effectiveModel}`);
   }
 
-  const systemPrompt =
+  // Inject PDF context if available
+  const relevantChunks = findRelevantChunks(prompt);
+  let systemPrompt =
     'You are a fast, accurate assistant. Read the question (and image, if any) carefully and answer it directly. ' +
     'Start with the final answer, then a brief explanation. Be concise and correct. ' +
     'Use plain text: do not use LaTeX, Markdown code fences, or heavy formatting. ' +
     'For multiple-choice questions, state the correct option letter and its text.';
+
+  if (relevantChunks.length > 0) {
+    const context = relevantChunks.map(c => `[Page ${c.page}] ${c.text}`).join('\n\n---\n\n');
+    systemPrompt += `\n\nUse the following reference material from the uploaded PDF to answer:\n\n${context}\n\nIf the question is not covered by the reference material, say so and answer from general knowledge.`;
+  }
 
   const messages: any[] = [
     { role: 'system', content: systemPrompt }
