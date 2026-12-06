@@ -311,7 +311,7 @@ const CONFIG = {
   hotkey: 'CommandOrControl+Shift+Space',
   // Show the overlay as soon as the window is ready. The reveal still goes
   // through Win32 SW_SHOWNOACTIVATE, which was verified not to steal focus.
-  showOnStart: true,
+  showOnStart: false,
   
   autoShow: {
     enabled: false,           // DISABLED by default - prevents unexpected focus events
@@ -1042,7 +1042,7 @@ function updateTrayMenu(): void {
     { label: stealthStatus, enabled: false },
     { label: ghostStatus, enabled: false },
     { label: `Model: ${CONFIG.nim.model}`, enabled: false },
-    { label: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' ? '✓ API Key' : '�-- API Key Missing', enabled: false },
+    { label: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' ? '✓ API Key' : '�-- API Key Missing', enabled: false },
     { type: 'separator' },
     { label: 'Quit', click: () => { app.isQuitting = true; app.quit(); } },
   ]);
