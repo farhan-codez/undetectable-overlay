@@ -38,6 +38,14 @@ export default defineConfig({
       // The Electron API owns 5174. Without this, a stale Vite instance on 5173
       // makes Vite silently take 5174 and starve the API of its port.
       strictPort: true,
+      // Proxy API requests to the Electron main process API server
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:5174',
+          changeOrigin: true,
+          secure: false,
+        },
+      },
     },
     build: {
       outDir: resolve(__dirname, 'dist/web'),
