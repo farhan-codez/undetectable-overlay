@@ -359,7 +359,7 @@
       pdfUploadBtn.textContent = 'Parsing PDF...';
       try {
         // Parse PDF using pdfjs-dist (browser-compatible)
-        const pdfjsLib = await import('pdfjs-dist/build/pdf.mjs');
+        const pdfjsLib = await import('../../node_modules/pdfjs-dist/build/pdf.mjs');
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.mjs';
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
