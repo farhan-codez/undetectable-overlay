@@ -358,19 +358,22 @@
       pdfUploadBtn.disabled = true;
       pdfUploadBtn.textContent = 'Parsing PDF...';
       try {
-        // Parse PDF in renderer where pdf-parse works
-        const pdfParse = (await import('pdf-parse')).default;
+        // Parse PDF using pdfjs-dist (browser-compatible)
+        const pdfjsLib = await import('pdfjs-dist');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.0.379/pdf.worker.min.mjs';
         const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        const data = await pdfParse(buffer);
+        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        const pages = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const textContent = await page.getTextContent();
+          const text = textContent.items.map(item => item.str).join(' ');
+          if (text.trim().length > 0) {
+            pages.push({ page: i, text: text.trim() });
+          }
+        }
         
-        // Split by page breaks (form feed)
-        const pages = data.text.split(/\f/).map((text, idx) => ({
-          page: idx + 1,
-          text: text.trim()
-        })).filter(p => p.text.length > 0);
-        
-        console.log(`[PDF] Parsed ${pages.length} pages, ${data.text.length} chars`);
+        console.log(`[PDF] Parsed ${pages.length} pages`);
         
         const result = await apiCall('/pdf/upload', { 
           method: 'POST', 
