@@ -1042,7 +1042,7 @@ function updateTrayMenu(): void {
     { label: stealthStatus, enabled: false },
     { label: ghostStatus, enabled: false },
     { label: `Model: ${CONFIG.nim.model}`, enabled: false },
-    { label: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' ? '✓ API Key' : '✗ API Key Missing', enabled: false },
+    { label: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' ? '✓ API Key' : '�-- API Key Missing', enabled: false },
     { type: 'separator' },
     { label: 'Quit', click: () => { app.isQuitting = true; app.quit(); } },
   ]);

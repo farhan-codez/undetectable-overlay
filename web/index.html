@@ -335,10 +335,27 @@
         return;
       }
       pdfUploadBtn.disabled = true;
-      pdfUploadBtn.textContent = 'Uploading...';
+      pdfUploadBtn.textContent = 'Parsing PDF...';
       try {
-        const base64 = await fileToBase64(file);
-        const result = await apiCall('/pdf/upload', { method: 'POST', body: { filename: file.name, base64 } });
+        // Parse PDF in renderer where pdf-parse works
+        const pdfParse = (await import('pdf-parse')).default;
+        const arrayBuffer = await file.arrayBuffer();
+        const buffer = Buffer.from(arrayBuffer);
+        const data = await pdfParse(buffer);
+        
+        // Split by page breaks (form feed)
+        const pages = data.text.split(/\f/).map((text, idx) => ({
+          page: idx + 1,
+          text: text.trim()
+        })).filter(p => p.text.length > 0);
+        
+        console.log(`[PDF] Parsed ${pages.length} pages, ${data.text.length} chars`);
+        
+        const result = await apiCall('/pdf/upload', { 
+          method: 'POST', 
+          body: { filename: file.name, pages } 
+        });
+        
         if (result?.success) {
           addToast(`PDF loaded: ${result.filename} (${result.pages} pages, ${result.chunks} chunks)`);
           updatePDFUI(true, result);
@@ -347,6 +364,7 @@
         }
       } catch (e) {
         addToast('Upload error: ' + e.message);
+        console.error('[PDF] Upload error:', e);
       } finally {
         pdfUploadBtn.disabled = false;
         pdfUploadBtn.textContent = 'Upload PDF';
@@ -382,14 +400,7 @@
       }
     });
 
-    function fileToBase64(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
+
 
     async function checkPDFStatus() {
       const result = await apiCall('/pdf/status');
