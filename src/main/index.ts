@@ -19,6 +19,8 @@ function startHttpServer(): void {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Content-Type', 'application/json');
     
+    console.log(`[HTTP] ${req.method} ${req.url}`);
+    
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -33,7 +35,9 @@ function startHttpServer(): void {
       for await (const chunk of req) {
         body += chunk;
       }
+      console.log(`[HTTP] Body length: ${body.length}`);
       const data = body ? JSON.parse(body) : {};
+      console.log(`[HTTP] Parsed data keys: ${Object.keys(data).join(', ')}`);
       
       let result: any = { success: false, error: 'Not found' };
       
@@ -223,6 +227,7 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
           break;
           
         case '/api/pdf/upload':
+          console.log('[HTTP] Processing PDF upload...');
           if (req.method !== 'POST') {
             result = { success: false, error: 'POST required' };
             break;
@@ -233,9 +238,12 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
             break;
           }
           try {
+            console.log('[HTTP] Calling handlePDFUpload...');
             const uploadResult = handlePDFUpload(data.pages, data.filename);
+            console.log('[HTTP] handlePDFUpload returned:', uploadResult);
             result = uploadResult;
           } catch (e: any) {
+            console.error('[HTTP] handlePDFUpload error:', e);
             result = { success: false, error: e.message };
           }
           break;
@@ -626,6 +634,13 @@ const MAX_CONTEXT_CHUNKS = 5;
 
 function chunkText(text: string, page: number): PDFChunk[] {
   const chunks: PDFChunk[] = [];
+  if (text.length <= CHUNK_OVERLAP) {
+    // Text is too short to chunk meaningfully
+    if (text.trim().length > 100) {
+      chunks.push({ text: text.trim(), page, index: 0 });
+    }
+    return chunks;
+  }
   let start = 0;
   let index = 0;
   while (start < text.length) {
