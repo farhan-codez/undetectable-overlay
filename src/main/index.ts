@@ -2,6 +2,43 @@ import { app, BrowserWindow, globalShortcut, screen, ipcMain, nativeImage, clipb
 import * as path from 'path';
 import * as child_process from 'child_process';
 import * as http from 'http';
+import * as fs from 'fs';
+
+// ============================================================
+// .env LOADER
+// Must run before CONFIG is built so keys from .env reach the app.
+// Real environment variables always win (we never overwrite them).
+// ============================================================
+function loadDotEnv(): void {
+  const candidates = [
+    path.join(process.cwd(), '.env'),
+    path.join(__dirname, '../../.env'), // dev:  dist/main -> project root
+    path.join(__dirname, '../.env'),    // prod: next to the app bundle
+  ];
+  for (const file of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eq = line.indexOf('=');
+        if (eq === -1) continue;
+        const key = line.slice(0, eq).trim();
+        let value = line.slice(eq + 1).trim();
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+          value = value.slice(1, -1);
+        }
+        if (key && process.env[key] === undefined) process.env[key] = value;
+      }
+      console.log('[env] Loaded', file);
+      return;
+    } catch (e: any) {
+      console.warn('[env] Could not read', file, '—', e.message);
+    }
+  }
+}
+loadDotEnv();
 
 // ============================================================
 // MODEL SELECTION (single source of truth)
