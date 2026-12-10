@@ -164,13 +164,24 @@
     // Global hotkey (main process) pushes clipboard data here — no focus needed
     window.electronAPI?.onClipboardData?.(handleClipboardPayload);
 
+    // Model switching happens via Ctrl+Shift+M or the tray; show which model
+    // is now active so the user never has to open DevTools to find out.
+    window.electronAPI?.onModelChanged?.((model) => {
+      addSystemMessage(`Model: ${model}`);
+      checkStatus();
+    });
+
     // Status
     async function checkStatus() {
       try {
         const s = await window.electronAPI?.getStatus?.();
         if (s) {
-          statusDot.classList.toggle('offline', !s.apiConfigured);
-          statusText.textContent = s.apiConfigured ? 'NIM Ready' : 'API Key Missing';
+          const isGoogle = s.model?.startsWith('gemini-') || s.model?.startsWith('google/');
+          const ready = isGoogle ? s.googleApiConfigured : s.apiConfigured;
+          statusDot.classList.toggle('offline', !ready);
+          const shortName = String(s.model || '').replace(/^nvidia\//, '').split('/').pop();
+          statusText.textContent = ready ? shortName : 'API Key Missing';
+          statusText.title = s.model || '';
           ghostDot.classList.toggle('offline', !s.ghostMode);
           ghostText.textContent = s.ghostMode ? 'Ghost: ON' : 'Ghost: OFF';
         }

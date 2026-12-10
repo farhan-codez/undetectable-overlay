@@ -1,9 +1,27 @@
 import { defineConfig } from 'electron-vite';
 import { resolve } from 'path';
+import { copyFileSync, mkdirSync } from 'fs';
 
 // Native modules must be externalized — rollup can't bundle them,
 // Electron loads them at runtime from node_modules.
 const mainExternal = ['robotjs'];
+
+// The overlay window is a standalone, self-contained HTML file that is NOT
+// part of the Vite renderer build (that build is the settings site -> dist/web).
+// Copy it into dist/renderer so packaged builds have it.
+function copyOverlayHtml() {
+  return {
+    name: 'copy-overlay-html',
+    closeBundle() {
+      const outDir = resolve(__dirname, 'dist/renderer');
+      mkdirSync(outDir, { recursive: true });
+      copyFileSync(
+        resolve(__dirname, 'src/renderer/index.html'),
+        resolve(outDir, 'index.html'),
+      );
+    },
+  };
+}
 
 export default defineConfig({
   main: {
@@ -33,6 +51,7 @@ export default defineConfig({
   // loaded directly by the Electron window — it does NOT use this dev server.
   renderer: {
     root: resolve(__dirname, 'web'),
+    plugins: [copyOverlayHtml()],
     server: {
       port: 5173,
       // The Electron API owns 5174. Without this, a stale Vite instance on 5173

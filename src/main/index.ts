@@ -1,112 +1,213 @@
 import { app, BrowserWindow, globalShortcut, screen, ipcMain, nativeImage, clipboard, Tray, Menu } from 'electron';
 import * as path from 'path';
 import * as child_process from 'child_process';
-import robot from 'robotjs';
+import * as http from 'http';
 
 // ============================================================
-// HTTP API SERVER - runs in plain Node.js child process
-// Electron 28+ sandbox prevents main/utility process from binding ports on Windows
+// MODEL SELECTION (single source of truth)
 // ============================================================
-let httpServerProcess: child_process.ChildProcess | null = null;
-const pendingRequests = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-let requestId = 0;
+const NIM_MODELS = [
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+];
+
+let selectedModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+
+function isGoogleModelId(id: string): boolean {
+  return id.startsWith('gemini-') || id.startsWith('google/');
+}
+
+function googleConfigured(): boolean {
+  return CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE';
+}
+
+function modelCatalog(): string[] {
+  const google = (googleModelCache && googleModelCache.visionModels.length)
+    ? googleModelCache.visionModels
+    : Array.from(GOOGLE_VISION_MODELS);
+  return [...NIM_MODELS, ...google];
+}
+
+function pushToOverlay(channel: string, payload: unknown): void {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send(channel, payload);
+  }
+}
+
+function setSelectedModel(model: string): void {
+  if (!model) return;
+  selectedModel = model;
+  CONFIG.nim.model = model;
+  if (isGoogleModelId(model)) CONFIG.google.model = model;
+  try { updateTrayMenu(); } catch { /* tray not created yet */ }
+  pushToOverlay('model:changed', model);
+  console.log('[Model] selected:', model);
+}
+
+function cycleModel(): void {
+  const list = modelCatalog();
+  if (list.length === 0) return;
+  const idx = list.indexOf(selectedModel);
+  setSelectedModel(list[(idx + 1) % list.length]);
+  showOverlay();
+}
+
+function currentStatus() {
+  return {
+    success: true,
+    visible: isOverlayVisible,
+    ghostMode: clickThroughEnabled,
+    autoShow: CONFIG.autoShow.enabled,
+    stealth: CONFIG.stealth.enabled,
+    screenSharing: wasScreenSharing,
+    captureProtection: captureProtectionApplied,
+    model: selectedModel,
+    apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE',
+    googleApiConfigured: googleConfigured(),
+    hotkey: CONFIG.hotkey,
+    hotkeyRegistered: globalShortcut.isRegistered(CONFIG.hotkey),
+  };
+}
+
+// ============================================================
+// HTTP API SERVER (in-process)
+// Settings site runs on :5173 (Vite) and calls this on :5174.
+// Running in the main process keeps PDF/model state shared with the
+// overlay hotkeys, so an uploaded PDF is used by Ctrl+Shift+V too.
+// ============================================================
+const API_PORT = 5174;
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
+let httpServer: http.Server | null = null;
+
+const CORS_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
+function sendJson(res: http.ServerResponse, code: number, payload: unknown): void {
+  res.writeHead(code, CORS_HEADERS);
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { resolve({}); }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleApi(route: string, method: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  // ---- GET routes ----
+  if (route === '/api/status') { sendJson(res, 200, currentStatus()); return; }
+  if (route === '/api/model' && method === 'GET') { sendJson(res, 200, { success: true, model: selectedModel }); return; }
+  if (route === '/api/pdf/status') { sendJson(res, 200, { success: true, ...getPDFStatus() }); return; }
+  if (route === '/api/models/google') {
+    if (!googleConfigured()) { sendJson(res, 200, { success: false, error: 'Google API key not configured' }); return; }
+    try {
+      const { models, visionModels } = await fetchGoogleModels(CONFIG.google.apiKey);
+      sendJson(res, 200, { success: true, models, visionModels, current: selectedModel });
+    } catch (e: any) {
+      sendJson(res, 200, { success: false, error: e.message });
+    }
+    return;
+  }
+
+  // ---- POST routes ----
+  const data = await readJsonBody(req);
+  switch (route) {
+    case '/api/model':
+      setSelectedModel(String(data.model || ''));
+      sendJson(res, 200, { success: true, model: selectedModel });
+      return;
+    case '/api/overlay/toggle':
+      toggleOverlay();
+      sendJson(res, 200, { success: true, visible: isOverlayVisible });
+      return;
+    case '/api/overlay/ghost':
+      setGhostModeOverlay(typeof data.enabled === 'boolean' ? data.enabled : !clickThroughEnabled);
+      sendJson(res, 200, { success: true, ghostMode: clickThroughEnabled });
+      return;
+    case '/api/overlay/auto-show':
+      setAutoShow(typeof data.enabled === 'boolean' ? data.enabled : !CONFIG.autoShow.enabled);
+      sendJson(res, 200, { success: true, autoShow: CONFIG.autoShow.enabled });
+      return;
+    case '/api/overlay/stealth':
+      setStealth(typeof data.enabled === 'boolean' ? data.enabled : !CONFIG.stealth.enabled);
+      sendJson(res, 200, { success: true, stealth: CONFIG.stealth.enabled });
+      return;
+    case '/api/quit':
+      sendJson(res, 200, { success: true });
+      setTimeout(() => { (app as any).isQuitting = true; app.quit(); }, 100);
+      return;
+    case '/api/debug/ai-chat': {
+      if (!data.imageBase64) { sendJson(res, 200, { success: false, error: 'imageBase64 required' }); return; }
+      const response = await callAiApi(data.prompt || 'What do you see? Be brief.', data.imageBase64, data.imageType || 'image/png');
+      sendJson(res, 200, { success: true, response });
+      return;
+    }
+    case '/api/pdf/upload': {
+      if (!Array.isArray(data.pages) || !data.filename) { sendJson(res, 200, { success: false, error: 'pages and filename required' }); return; }
+      sendJson(res, 200, handlePDFUpload(data.pages, String(data.filename)));
+      return;
+    }
+    case '/api/pdf/clear':
+      sendJson(res, 200, clearPDF());
+      return;
+    case '/api/pdf/test': {
+      if (!data.query) { sendJson(res, 200, { success: false, error: 'query required' }); return; }
+      const chunks = findRelevantChunks(String(data.query));
+      sendJson(res, 200, { success: true, chunks: chunks.map(c => ({ page: c.page, preview: c.text.slice(0, 200) })) });
+      return;
+    }
+    default:
+      sendJson(res, 404, { success: false, error: 'Not found' });
+      return;
+  }
+}
 
 function startHttpServer(): void {
-  if (httpServerProcess) return;
-  
-  // In dev: __dirname = dist/main, source at ../../src/http-server.mjs
-  // In prod: __dirname = dist/main, source at ../http-server.mjs (copied)
-  const isDev = process.env.NODE_ENV === 'development';
-  const serverEntry = isDev 
-    ? path.join(__dirname, '../../src/http-server.mjs')
-    : path.join(__dirname, '../http-server.mjs');
-  httpServerProcess = child_process.fork(serverEntry, [], {
-    env: { ...process.env, NODE_ENV: process.env.NODE_ENV || 'development', PORT: '5174' },
-    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-  });
-  
-  httpServerProcess.on('spawn', () => {
-    console.log('[HTTP] Child process spawned, pid:', httpServerProcess?.pid);
-  });
-  
-  httpServerProcess.on('message', (msg: any) => {
-    if (msg?.event === 'ready') {
-      console.log('[HTTP] API server ready on port', msg.port);
-    } else if (msg?.type === 'response' && msg.requestId) {
-      const pending = pendingRequests.get(msg.requestId);
-      if (pending) { pendingRequests.delete(msg.requestId); if (msg.error) pending.reject(new Error(msg.error)); else pending.resolve(msg.data); }
-    } else if (msg?.type === 'forward-to-main') {
-      handleHttpChildEvent(msg);
+  if (httpServer) return;
+  httpServer = http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, CORS_HEADERS);
+      res.end();
+      return;
     }
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    void handleApi(url.pathname, req.method || 'GET', req, res)
+      .catch((e: any) => {
+        console.error('[HTTP] handler error:', e?.message || e);
+        try { sendJson(res, 500, { success: false, error: e?.message || 'internal error' }); } catch { /* already sent */ }
+      });
   });
-  
-  httpServerProcess.on('error', (err) => console.error('[HTTP] Child process error:', err));
-  httpServerProcess.on('exit', (code, signal) => { console.log('[HTTP] Child process exited:', code, signal); httpServerProcess = null; });
-  httpServerProcess.stderr?.on('data', (data) => console.error('[HTTP] Child stderr:', data.toString()));
-  httpServerProcess.stdout?.on('data', (data) => console.log('[HTTP] Child stdout:', data.toString()));
-  
-  setTimeout(() => {
-    if (httpServerProcess) {
-      httpServerProcess.send({ type: 'config', config: { nim: CONFIG.nim, google: CONFIG.google } });
-    }
-  }, 500);
+  // Loopback only: the settings API must never be reachable from the LAN.
+  httpServer.listen(API_PORT, '127.0.0.1', () => {
+    console.log(`[HTTP] API listening on http://127.0.0.1:${API_PORT}`);
+  });
+  httpServer.on('error', (e: any) => console.error('[HTTP] Server error:', e.message));
 }
 
 function stopHttpServer(): void {
-  if (httpServerProcess) { httpServerProcess.kill(); httpServerProcess = null; }
+  if (httpServer) { httpServer.close(); httpServer = null; }
 }
 
-function sendToHttpChild(event: string, data: any): Promise<any> {
-  if (!httpServerProcess) return Promise.reject(new Error('HTTP server not running'));
-  const id = ++requestId;
-  return new Promise((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
-    httpServerProcess!.send({ event, data, requestId: id });
-    setTimeout(() => { if (pendingRequests.has(id)) { pendingRequests.delete(id); reject(new Error('HTTP child timeout')); } }, 10000);
-  });
-}
-
-function handleHttpChildEvent(msg: any): void {
-  const { event, data, requestId } = msg;
-  let responseData: any = null;
-  let responseError: string | null = null;
-  
-  try {
-    switch (event) {
-      case 'get-status':
-        responseData = {
-          visible: isOverlayVisible,
-          ghostMode: clickThroughEnabled,
-          autoShow: CONFIG.autoShow.enabled,
-          stealth: CONFIG.stealth.enabled,
-          screenSharing: wasScreenSharing,
-          captureProtection: captureProtectionApplied,
-          model: CONFIG.nim.model,
-          apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE',
-          googleApiConfigured: CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE',
-          hotkey: CONFIG.hotkey,
-          hotkeyRegistered: globalShortcut.isRegistered(CONFIG.hotkey),
-        };
-        break;
-      case 'overlay:toggle': toggleOverlay(); responseData = { visible: isOverlayVisible }; break;
-      case 'overlay:ghost': setGhostModeOverlay(data?.enabled ?? !clickThroughEnabled); responseData = { ghostMode: clickThroughEnabled }; break;
-      case 'overlay:auto-show': setAutoShow(data?.enabled ?? !CONFIG.autoShow.enabled); responseData = { autoShow: CONFIG.autoShow.enabled }; break;
-      case 'overlay:stealth': setStealth(data?.enabled ?? !CONFIG.stealth.enabled); responseData = { stealth: CONFIG.stealth.enabled }; break;
-      case 'app:quit': app.isQuitting = true; app.quit(); responseData = { success: true }; break;
-      default: responseError = `Unknown event: ${event}`;
-    }
-  } catch (e: any) { responseError = e.message; }
-  
-  if (httpServerProcess) {
-    httpServerProcess.send({ type: 'response', requestId, data: responseData, error: responseError });
-  }
-}
-
-function notifyHttpServerModelChange(model: string) {
-  if (httpServerProcess) {
-    httpServerProcess.send({ type: 'config', config: { nim: { ...CONFIG.nim, model } } });
-  }
-}
 
 // ============================================================
 // CONFIGURATION
@@ -312,17 +413,28 @@ const IMAGE_QUALITY = 0.85;
 
 function readClipboardPayload(): { text?: string; imageBase64?: string; imageType?: string } | null {
   try {
-    if (clipboard.availableFormats().includes('image/png') || clipboard.availableFormats().includes('image/jpeg')) {
+    // Electron's nativeImage handles resize + JPEG encoding itself, so no
+    // external image library is needed (sharp was never a dependency).
+    const formats = clipboard.availableFormats();
+    if (formats.some((f) => f.startsWith('image/'))) {
       const img = clipboard.readImage();
       if (!img.isEmpty()) {
-        const png = img.toPNG();
-        let base64 = png.toString('base64');
-        if (img.getSize().width > MAX_IMAGE_DIM || img.getSize().height > MAX_IMAGE_DIM) {
-          const sharp = require('sharp');
-          const resized = sharp(png).resize(MAX_IMAGE_DIM, MAX_IMAGE_DIM, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: Math.round(IMAGE_QUALITY * 100) }).toBuffer();
-          base64 = resized.toString('base64');
+        let out = img;
+        const { width, height } = img.getSize();
+        const longest = Math.max(width, height);
+        if (longest > MAX_IMAGE_DIM) {
+          const scale = MAX_IMAGE_DIM / longest;
+          out = img.resize({
+            width: Math.max(1, Math.round(width * scale)),
+            height: Math.max(1, Math.round(height * scale)),
+            quality: 'good',
+          });
         }
-        return { imageBase64: `data:image/jpeg;base64,${base64}`, imageType: 'image/jpeg' };
+        const jpeg = out.toJPEG(Math.round(IMAGE_QUALITY * 100));
+        return {
+          imageBase64: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+          imageType: 'image/jpeg',
+        };
       }
     }
     const text = clipboard.readText();
@@ -410,8 +522,13 @@ async function callGoogleAi(prompt: string, imageBase64?: string, imageType?: st
 }
 
 async function callAiApi(prompt: string, imageBase64?: string, imageType?: string, attempt = 0): Promise<string> {
-  const selectedModel = CONFIG.nim.model; const isGoogleModel = selectedModel.startsWith('gemini-') || selectedModel.startsWith('google/');
-  if (isGoogleModel) { const originalModel = CONFIG.google.model; CONFIG.google.model = selectedModel; const result = await callGoogleAi(prompt, imageBase64, imageType, attempt); CONFIG.google.model = originalModel; return result; } else { return callNimApi(prompt, imageBase64, imageType, attempt); }
+  // `selectedModel` is the single source of truth for provider routing.
+  if (isGoogleModelId(selectedModel)) {
+    CONFIG.google.model = selectedModel;
+    return callGoogleAi(prompt, imageBase64, imageType, attempt);
+  }
+  CONFIG.nim.model = selectedModel;
+  return callNimApi(prompt, imageBase64, imageType, attempt);
 }
 
 // ============================================================
@@ -421,13 +538,25 @@ function createOverlayWindow(): BrowserWindow {
   const primaryDisplay = screen.getPrimaryDisplay(); const { width: screenWidth, height: screenHeight } = primaryDisplay.workAreaSize;
   const window = new BrowserWindow({
     width: CONFIG.window.width, height: CONFIG.window.height, minWidth: CONFIG.window.minWidth, minHeight: CONFIG.window.minHeight,
-    x: screenWidth - CONFIG.window.width - 20, y: 20, show: true, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, focusable: false, hasShadow: false, roundedCorners: false, thickFrame: false,
+    // Created hidden, then shown through showOverlay() so the window becomes
+    // visible only after stealth + content protection are applied.
+    x: screenWidth - CONFIG.window.width - 20, y: 20, show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, focusable: false, hasShadow: false, roundedCorners: false, thickFrame: false,
     webPreferences: { preload: path.join(__dirname, '../preload/index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
   });
-  window.loadFile(path.join(__dirname, '../renderer/index.html'));
+  // THE critical line: without this, every hotkey handler sees overlayWindow
+  // as null and silently does nothing.
+  overlayWindow = window;
+  // The overlay is a self-contained HTML file. In development it must be
+  // loaded straight from src/ (otherwise dist/renderer holds a stale copy);
+  // production uses the copy emitted into dist/renderer at build time.
+  const overlayHtml = app.isPackaged
+    ? path.join(__dirname, '../renderer/index.html')
+    : path.join(__dirname, '../../src/renderer/index.html');
+  window.loadFile(overlayHtml);
   window.setContentProtection(true);
   const hwnd = window.getNativeWindowHandle(); if (hwnd) applyStealth(hwnd);
-  window.on('close', (e) => { if (!app.isQuitting) { e.preventDefault(); hideOverlay(); } });
+  window.on('close', (e) => { if (!(app as any).isQuitting) { e.preventDefault(); hideOverlay(); } });
+  window.on('closed', () => { if (overlayWindow === window) overlayWindow = null; });
   window.webContents.on('did-fail-load', (e, code, desc) => console.error('[Overlay] Load failed:', code, desc));
   window.webContents.on('did-finish-load', () => console.log('[Overlay] Finished load'));
   return window;
@@ -446,7 +575,7 @@ function hideOverlay(): void {
   updateTrayMenu();
 }
 
-function toggleOverlay(): void { if (isOverlayVisible) hideOverlay(); else showOverlay(); }
+function toggleOverlay(): void { if (!overlayWindow) return; if (isOverlayVisible) hideOverlay(); else showOverlay(); }
 
 function setClickThrough(enabled: boolean): void { clickThroughEnabled = enabled; if (overlayWindow) { const hwnd = overlayWindow.getNativeWindowHandle(); if (hwnd) applyStealth(hwnd); } updateTrayMenu(); }
 
@@ -471,21 +600,30 @@ function createTray(): void { const icon = nativeImage.createEmpty(); tray = new
 
 function updateTrayMenu(): void {
   if (!tray) return;
-  const ghostStatus = clickThroughEnabled ? '👻 Ghost (Click-Through)' : '🖱️ Clickable';
   const menu = Menu.buildFromTemplate([
     { label: isOverlayVisible ? 'Hide Overlay' : 'Show Overlay', click: toggleOverlay, accelerator: CONFIG.hotkey },
     { type: 'separator' },
     { label: clickThroughEnabled ? 'Disable Ghost Mode' : 'Enable Ghost Mode', click: () => setGhostModeOverlay(!clickThroughEnabled) },
     { label: CONFIG.autoShow.enabled ? 'Disable Auto-Show' : 'Enable Auto-Show', click: () => setAutoShow(!CONFIG.autoShow.enabled) },
     { label: CONFIG.stealth.enabled ? 'Disable Stealth Monitor' : 'Enable Stealth Monitor', click: () => setStealth(!CONFIG.stealth.enabled) },
+    { label: 'Next Model', click: cycleModel },
     { type: 'separator' },
-    { label: `Model: ${CONFIG.nim.model}`, enabled: false },
+    { label: `Model: ${selectedModel}`, enabled: false },
     { label: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' ? '✓ NVIDIA API Key' : '✗ NVIDIA API Key Missing', enabled: false },
-    { label: CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE' ? '✓ Google AI API Key' : '✗ Google AI API Key Missing', enabled: false },
-    { type: 'separator' }, { label: 'Quit', click: () => { app.isQuitting = true; app.quit(); } },
+    { label: googleConfigured() ? '✓ Google AI API Key' : '✗ Google AI API Key Missing', enabled: false },
+    { type: 'separator' },
+    {
+      label: 'Open DevTools',
+      click: () => {
+        if (!overlayWindow) return;
+        if (overlayWindow.webContents.isDevToolsOpened()) overlayWindow.webContents.closeDevTools();
+        else overlayWindow.webContents.openDevTools({ mode: 'detach' });
+      },
+    },
+    { label: 'Quit', click: () => { (app as any).isQuitting = true; app.quit(); } },
   ]);
   tray.setContextMenu(menu);
-  tray.setToolTip(`Undetectable AI Overlay - ${clickThroughEnabled ? 'Ghost' : 'Normal'} | ${CONFIG.stealth.enabled ? 'Stealth On' : 'Stealth Off'}`);
+  tray.setToolTip(`Undetectable AI Overlay — ${selectedModel} — ${clickThroughEnabled ? 'Ghost' : 'Normal'}`);
 }
 
 // ============================================================
@@ -494,28 +632,73 @@ function updateTrayMenu(): void {
 function setupIpc(): void {
   ipcMain.handle('ai:chat', async (_e, prompt: string, imageBase64?: string, imageType?: string) => callAiApi(prompt, imageBase64, imageType));
   ipcMain.handle('clipboard:read', () => readClipboardPayload());
-  ipcMain.handle('overlay:get-status', () => ({ visible: isOverlayVisible, ghostMode: clickThroughEnabled, autoShow: CONFIG.autoShow.enabled, stealth: CONFIG.stealth.enabled, screenSharing: wasScreenSharing, captureProtection: captureProtectionApplied, model: CONFIG.nim.model, apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE', googleApiConfigured: CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE', hotkey: CONFIG.hotkey, hotkeyRegistered: globalShortcut.isRegistered(CONFIG.hotkey) }));
+  ipcMain.handle('overlay:get-status', () => currentStatus());
   ipcMain.handle('overlay:toggle', () => { toggleOverlay(); return { visible: isOverlayVisible }; });
   ipcMain.handle('overlay:set-ghost', (_e, enabled: boolean) => { setGhostModeOverlay(enabled); return { ghostMode: clickThroughEnabled }; });
   ipcMain.handle('overlay:set-auto-show', (_e, enabled: boolean) => { setAutoShow(enabled); return { autoShow: CONFIG.autoShow.enabled }; });
   ipcMain.handle('overlay:set-stealth', (_e, enabled: boolean) => { setStealth(enabled); return { stealth: CONFIG.stealth.enabled }; });
-  ipcMain.handle('nim:set-model', (_e, model: string) => { CONFIG.nim.model = model; notifyHttpServerModelChange(model); return { success: true, model }; });
-  ipcMain.handle('nim:get-config', () => ({ model: CONFIG.nim.model, apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' }));
-  ipcMain.handle('google:set-model', (_e, model: string) => { CONFIG.google.model = model; return { success: true, model }; });
-  ipcMain.handle('google:get-config', () => ({ model: CONFIG.google.model, apiConfigured: CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE' }));
+  // Both setters write the same selected-model slot; the model id decides the provider.
+  ipcMain.handle('nim:set-model', (_e, model: string) => { setSelectedModel(model); return { success: true, model: selectedModel }; });
+  ipcMain.handle('nim:get-config', () => ({ model: selectedModel, apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE' }));
+  ipcMain.handle('google:set-model', (_e, model: string) => { setSelectedModel(model); return { success: true, model: selectedModel }; });
+  ipcMain.handle('google:get-config', () => ({ model: CONFIG.google.model, apiConfigured: googleConfigured() }));
+  ipcMain.handle('models:list', () => ({ success: true, current: selectedModel, models: modelCatalog() }));
+  ipcMain.handle('models:cycle', () => { cycleModel(); return { success: true, model: selectedModel }; });
 }
 
 // ============================================================
 // GLOBAL SHORTCUTS
 // ============================================================
+const registeredShortcuts: Record<string, boolean> = {};
+
+function registerOne(accelerator: string, handler: () => void): void {
+  try {
+    const ok = globalShortcut.register(accelerator, handler);
+    registeredShortcuts[accelerator] = ok;
+    console.log(`[Shortcuts] ${ok ? 'OK  ' : 'FAIL'} ${accelerator}`);
+  } catch (e: any) {
+    registeredShortcuts[accelerator] = false;
+    console.log(`[Shortcuts] THROW ${accelerator}: ${e.message}`);
+  }
+}
+
 function registerShortcuts(): void {
-  globalShortcut.register(CONFIG.hotkey, () => toggleOverlay());
-  globalShortcut.register('CommandOrControl+Shift+V', () => { const payload = readClipboardPayload(); if (!payload) return; if (payload.imageBase64) { callAiApi('What do you see? Be brief.', payload.imageBase64, payload.imageType).then(r => { if (overlayWindow) overlayWindow.webContents.send('ai:response', r); }); } else if (payload.text) { callAiApi(payload.text).then(r => { if (overlayWindow) overlayWindow.webContents.send('ai:response', r); }); } });
-  globalShortcut.register('CommandOrControl+Shift+X', () => setGhostModeOverlay(!clickThroughEnabled));
-  globalShortcut.register('CommandOrControl+Shift+Z', () => toggleOverlay());
-  globalShortcut.register('F1', () => { if (overlayWindow) overlayWindow.webContents.openDevTools({ mode: 'detach' }); });
-  globalShortcut.register('F2', () => { if (overlayWindow) overlayWindow.webContents.closeDevTools(); });
-  console.log('[Shortcuts] All registered: Toggle(Space), Clipboard(V-no-show), Ghost(X), Toggle(Z), Debug(F1,F2)');
+  registerOne(CONFIG.hotkey, () => toggleOverlay());
+
+  // Clipboard → AI. Send the payload to the renderer so it renders the
+  // question, the answer, and auto-scrolls. Doing the AI call in the renderer
+  // means the existing sendVoiceMessage() path is reused instead of a
+  // second, unlistened 'ai:response' channel.
+  registerOne('CommandOrControl+Shift+V', () => {
+    const payload = readClipboardPayload();
+    console.log('[Clipboard] hotkey fired:', payload ? (payload.imageBase64 ? 'image' : 'text') : 'empty');
+    showOverlay();
+    if (!payload) {
+      pushToOverlay('clipboard-data', null);
+      return;
+    }
+    pushToOverlay('clipboard-data', {
+      text: payload.text ?? '',
+      imageDataUrl: payload.imageBase64,
+      imageType: payload.imageType,
+    });
+  });
+
+  registerOne('CommandOrControl+Shift+X', () => setGhostModeOverlay(!clickThroughEnabled));
+  registerOne('CommandOrControl+Shift+Z', () => toggleOverlay());
+
+  // Cycle through available models (no DevTools needed).
+  registerOne('CommandOrControl+Shift+M', () => cycleModel());
+
+  // DevTools. Deliberately NOT bare F1/F2: global F1 steals the key from every
+  // other app. Ctrl+Shift+D also works from the tray menu.
+  registerOne('CommandOrControl+Shift+D', () => {
+    if (!overlayWindow) return;
+    if (overlayWindow.webContents.isDevToolsOpened()) overlayWindow.webContents.closeDevTools();
+    else overlayWindow.webContents.openDevTools({ mode: 'detach' });
+  });
+
+  console.log('[Shortcuts] Registered:', JSON.stringify(registeredShortcuts));
 }
 
 // ============================================================
@@ -527,7 +710,11 @@ app.whenReady().then(() => {
   createTray();
   registerShortcuts();
   startHttpServer();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createOverlayWindow(); });
+  showOverlay(); // starts visible; stealth + capture protection are already applied
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) { createOverlayWindow(); showOverlay(); }
+    else showOverlay();
+  });
 });
 
 app.on('will-quit', () => { stopAutoShowMonitor(); stopStealthMonitor(); stopHttpServer(); globalShortcut.unregisterAll(); });
