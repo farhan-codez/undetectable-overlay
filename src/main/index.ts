@@ -362,7 +362,7 @@ const CONFIG = {
   },
   google: {
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.0-flash-exp',
+    model: 'gemini-1.5-flash',
     apiKey: process.env.GOOGLE_AI_API_KEY || 'YOUR_GOOGLE_AI_API_KEY_HERE',
     maxTokens: 4096,
     temperature: 0.7,
@@ -939,14 +939,14 @@ async function callGoogleAi(
 // ============================================================
 // PROVIDER ROUTING
 // ============================================================
-// Google models
+// Google models (available in v1beta API)
 const GOOGLE_VISION_MODELS = new Set([
-  'gemini-2.0-flash-exp',
   'gemini-1.5-pro',
   'gemini-1.5-flash',
   'gemini-1.5-flash-8b',
+  'gemini-1.0-pro-vision',
 ]);
-const GOOGLE_DEFAULT_VISION_MODEL = 'gemini-2.0-flash-exp';
+const GOOGLE_DEFAULT_VISION_MODEL = 'gemini-1.5-flash';
 
 // Unified call function
 async function callAiApi(
