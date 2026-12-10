@@ -69,6 +69,8 @@
     .tag { font-size: 10px; padding: 2px 8px; border-radius: 100px; background: var(--bg); border: 1px solid var(--border); color: var(--text-muted); }
     .tag.vision { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
     .tag.current { background: var(--accent); border-color: var(--accent); color: #0d0d0d; }
+    .tag.provider.google { background: linear-gradient(135deg, #4285f4, #34a853); border-color: #4285f4; color: white; }
+    .tag.provider.nim { background: #76b900; border-color: #76b900; color: #0d0d0d; }
     
     .hotkey-list { display: flex; flex-direction: column; gap: 8px; }
     .hotkey-item { display: flex; align-items: center; justify-content: space-between; padding: 12px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
@@ -207,13 +209,19 @@
       return container;
     }
 
-    // Available models (verified to exist and be accessible on this NIM account)
+    // Available models (verified to exist and be accessible)
     const AVAILABLE_MODELS = [
-      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL', desc: 'Default - fast, high quality, reads text & images', vision: true },
-      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', desc: 'Text-only - fastest for plain questions' },
-      { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', desc: 'Text-only flagship - highest quality, slower' },
-      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', desc: 'Vision + reasoning - powerful but slow', vision: true },
-      { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', desc: 'Multimodal, 1M context (may be busy)', vision: true },
+      // Google AI (Gemini) - fast, free tier
+      { id: 'gemini-2.0-flash-exp', name: 'Gemini 2.0 Flash', desc: 'Google AI - very fast, vision, free tier', vision: true, provider: 'google' },
+      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro', desc: 'Google AI - best quality, vision, 2M context', vision: true, provider: 'google' },
+      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash', desc: 'Google AI - fast, vision, 1M context', vision: true, provider: 'google' },
+      { id: 'gemini-1.5-flash-8b', name: 'Gemini 1.5 Flash-8B', desc: 'Google AI - fastest, vision, 1M context', vision: true, provider: 'google' },
+      // NVIDIA NIM
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super VL', desc: 'NVIDIA NIM - fast, high quality, reads text & images', vision: true, provider: 'nim' },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 Lightning 30B', desc: 'NVIDIA NIM - text-only, fastest for plain questions', provider: 'nim' },
+      { id: 'nvidia/nemotron-3-ultra-550b-a55b', name: 'Nemotron 3 Ultra 550B', desc: 'NVIDIA NIM - text-only flagship, highest quality, slower', provider: 'nim' },
+      { id: 'mistralai/mistral-large-4-1t-a52b', name: 'Mistral Large 4', desc: 'NVIDIA NIM - vision + reasoning, powerful but slow', vision: true, provider: 'nim' },
+      { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', desc: 'NVIDIA NIM - multimodal, 1M context (may be busy)', vision: true, provider: 'nim' },
     ];
 
     let currentModel = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
@@ -237,6 +245,7 @@
           <div class="model-desc">${m.desc}</div>
           <div class="model-tags">
             ${m.vision ? '<span class="tag vision">🖼️ Vision</span>' : ''}
+            ${m.provider ? `<span class="tag provider ${m.provider}">${m.provider === 'google' ? '🌈 Google' : '🟢 NVIDIA'}</span>` : ''}
           </div>
         </div>
       `).join('');

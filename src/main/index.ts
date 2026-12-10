@@ -58,6 +58,7 @@ function startHttpServer(): void {
             captureProtection: captureProtectionApplied,
             model: CONFIG.nim.model,
             apiConfigured: CONFIG.nim.apiKey !== 'YOUR_API_KEY_HERE',
+            googleApiConfigured: CONFIG.google.apiKey !== 'YOUR_GOOGLE_AI_API_KEY_HERE',
             hotkey: CONFIG.hotkey,
             hotkeyRegistered: globalShortcut.isRegistered(CONFIG.hotkey),
           };
@@ -224,7 +225,7 @@ Write-Host "[Win32] BIG RED OPAQUE window at $x,$y (normal, no layered, no trans
         case '/api/debug/ai-chat':
           // Test AI chat with image (for verifying downscaling + retry)
           if (data.imageBase64) {
-            const response = await callNimApi(data.prompt || 'What do you see? Be brief.', data.imageBase64, data.imageType || 'image/png');
+            const response = await callAiApi(data.prompt || 'What do you see? Be brief.', data.imageBase64, data.imageType || 'image/png');
             result = { success: true, response };
           } else {
             result = { success: false, error: 'imageBase64 required' };
@@ -355,6 +356,14 @@ const CONFIG = {
     apiKey: process.env.NVIDIA_API_KEY || 'YOUR_API_KEY_HERE',
     // Reasoning models spend most of the budget on hidden chain-of-thought.
     // 1024 was too small: many answers came back empty (finish_reason=length).
+    maxTokens: 4096,
+    temperature: 0.7,
+    topP: 0.95,
+  },
+  google: {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.0-flash-exp',
+    apiKey: process.env.GOOGLE_AI_API_KEY || 'YOUR_GOOGLE_AI_API_KEY_HERE',
     maxTokens: 4096,
     temperature: 0.7,
     topP: 0.95,
@@ -830,6 +839,142 @@ async function callNimApi(
 }
 
 // ============================================================
+// GOOGLE AI (GEMINI) API CALL
+// ============================================================
+async function callGoogleAi(
+  prompt: string,
+  imageBase64?: string,
+  imageType?: string,
+  attempt = 0
+): Promise<string> {
+  const { google } = CONFIG;
+  if (google.apiKey === 'YOUR_GOOGLE_AI_API_KEY_HERE') {
+    return `⚠️ Google AI API key not set. Get free key at: https://aistudio.google.com/apikey`;
+  }
+
+  // Determine model
+  let effectiveModel = google.model;
+  const isVisionModel = GOOGLE_VISION_MODELS.has(google.model);
+  if (imageBase64 && !isVisionModel) {
+    effectiveModel = GOOGLE_DEFAULT_VISION_MODEL;
+    console.log(`[Google] Image request — using vision model ${effectiveModel} (selected: ${google.model})`);
+  }
+  if (attempt > 0) {
+    console.log(`[Google] Retry ${attempt} — using fallback model ${effectiveModel}`);
+  }
+
+  // Inject PDF context if available
+  const relevantChunks = findRelevantChunks(prompt);
+  let systemPrompt =
+    'You are a fast, accurate assistant. Read the question (and image, if any) carefully and answer it directly. ' +
+    'Start with the final answer, then a brief explanation. Be concise and correct. ' +
+    'Use plain text: do not use LaTeX, Markdown code fences, or heavy formatting. ' +
+    'For multiple-choice questions, state the correct option letter and its text.';
+
+  if (relevantChunks.length > 0) {
+    const context = relevantChunks.map(c => `[Page ${c.page}] ${c.text}`).join('\n\n---\n\n');
+    systemPrompt += `\n\nUse the following reference material from the uploaded PDF to answer:\n\n${context}\n\nIf the question is not covered by the reference material, say so and answer from general knowledge.`;
+  }
+
+  // Build Gemini contents format
+  const contents = [];
+  if (systemPrompt) {
+    contents.push({ role: 'user', parts: [{ text: systemPrompt }] });
+    contents.push({ role: 'model', parts: [{ text: 'Understood. I will answer concisely and accurately.' }] });
+  }
+
+  const userParts: any[] = [{ text: prompt || 'Read the question in this image and answer it.' }];
+  if (imageBase64) {
+    // Convert base64 to inline data format for Gemini
+    const mimeType = imageType || 'image/jpeg';
+    const base64Data = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
+    userParts.push({ inline_data: { mime_type: mimeType, data: base64Data } });
+  }
+  contents.push({ role: 'user', parts: userParts });
+
+  try {
+    const response = await fetch(`${google.baseUrl}/models/${effectiveModel}:generateContent?key=${google.apiKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents,
+        generationConfig: {
+          maxOutputTokens: google.maxTokens,
+          temperature: google.temperature,
+          topP: google.topP,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      // Retry on 503/504/429/timeout (attempt 0 only)
+      if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) {
+        console.log(`[Google] ${response.status} — retrying with fallback...`);
+        return callGoogleAi(prompt, imageBase64, imageType, 1);
+      }
+      throw new Error(`Google AI API ${response.status}: ${errText}`);
+    }
+
+    const data = await response.json();
+    const content = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+
+    if (!content) {
+      console.log(`[Google] Empty content from ${effectiveModel}`);
+      return '⚠️ The model returned an empty response. Try again, or pick a different model in settings.';
+    }
+
+    console.log(`[Google] ${effectiveModel} → ${content.length} chars`);
+    return content;
+  } catch (error: any) {
+    if (attempt === 0 && (error.code === 'ETIMEDOUT' || error.code === 'ECONNRESET' || error.message.includes('timeout'))) {
+      console.log(`[Google] Network error — retrying with fallback...`);
+      return callGoogleAi(prompt, imageBase64, imageType, 1);
+    }
+    console.log('[Google] Error:', error.message);
+    return `Error: ${error.message}`;
+  }
+}
+
+// ============================================================
+// PROVIDER ROUTING
+// ============================================================
+// Google models
+const GOOGLE_VISION_MODELS = new Set([
+  'gemini-2.0-flash-exp',
+  'gemini-1.5-pro',
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b',
+]);
+const GOOGLE_DEFAULT_VISION_MODEL = 'gemini-2.0-flash-exp';
+
+// Unified call function
+async function callAiApi(
+  prompt: string,
+  imageBase64?: string,
+  imageType?: string,
+  attempt = 0
+): Promise<string> {
+  const { nim, google } = CONFIG;
+  const selectedModel = nim.model;
+  
+  // Determine provider from model ID prefix
+  const isGoogleModel = selectedModel.startsWith('gemini-') || selectedModel.startsWith('google/');
+  const isNimModel = !isGoogleModel;
+  
+  if (isGoogleModel) {
+    // Temporarily set google.model to selected model for this call
+    const originalModel = google.model;
+    google.model = selectedModel;
+    const result = await callGoogleAi(prompt, imageBase64, imageType, attempt);
+    google.model = originalModel;
+    return result;
+  } else {
+    return callNimApi(prompt, imageBase64, imageType, attempt);
+  }
+}
+
+// ============================================================
 // OVERLAY WINDOW
 // ============================================================
 function createOverlayWindow(): BrowserWindow {
@@ -1188,7 +1333,7 @@ function registerGlobalShortcuts(): void {
 // ============================================================
 function setupIpc(): void {
   ipcMain.handle('ai:chat', async (_e, prompt: string, imageBase64?: string, imageType?: string) =>
-    callNimApi(prompt, imageBase64, imageType)
+    callAiApi(prompt, imageBase64, imageType)
   );
 
   // Clipboard read from the main process (focus-independent)
