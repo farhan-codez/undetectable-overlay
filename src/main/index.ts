@@ -508,6 +508,37 @@ function handlePDFUpload(pages: { page: number; text: string }[], filename: stri
 function clearPDF() { pdfState = null; console.log('[PDF] Cleared'); return { success: true }; }
 
 // ============================================================
+// NETWORK HELPERS
+// Node's fetch throws a generic "TypeError: fetch failed"; the real reason
+// (ENOTFOUND, ECONNRESET, TLS failure, timeout) is hidden in error.cause.
+// ============================================================
+const API_TIMEOUT_MS = 120_000;
+
+function describeFetchError(error: any): string {
+  if (!error) return 'Unknown error';
+  if (error.name === 'TimeoutError') return `Request timed out after ${Math.round(API_TIMEOUT_MS / 1000)}s`;
+  const cause = error.cause;
+  const code = cause?.code || error.code;
+  const host = cause?.hostname || cause?.host;
+  const base = error.message || String(error);
+  if (!code) return base;
+  return `${base} [${code}${host ? ` @ ${host}` : ''}]`;
+}
+
+function isRetryableNetworkError(error: any): boolean {
+  if (!error) return false;
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return true;
+  const code = error?.cause?.code || error?.code;
+  return new Set([
+    'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND',
+    'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+    'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN',
+  ]).has(code);
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// ============================================================
 // NVIDIA NIM API
 // ============================================================
 const VISION_MODELS = new Set(['nvidia/nemotron-3.5-super-vl-120b-a12b', 'mistralai/mistral-large-4-1t-a52b', 'moonshotai/kimi-k3.1-pro']);
@@ -522,10 +553,16 @@ async function callNimApi(prompt: string, imageBase64?: string, imageType?: stri
   if (relevantChunks.length > 0) { const context = relevantChunks.map(c => `[Page ${c.page}] ${c.text}`).join('\n\n---\n\n'); systemPrompt += `\n\nUse the following reference material from the uploaded PDF to answer:\n\n${context}\n\nIf the question is not covered by the reference material, say so and answer from general knowledge.`; }
   const messages: any[] = [{ role: 'system', content: systemPrompt }]; if (imageBase64) messages.push({ role: 'user', content: [{ type: 'text', text: prompt || 'Read the question in this image and answer it.' }, { type: 'image_url', image_url: { url: imageBase64 } }] }); else messages.push({ role: 'user', content: prompt });
   try {
-    const response = await fetch(`${nim.baseUrl}/chat/completions`, { method: 'POST', headers: { 'Authorization': `Bearer ${nim.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: effectiveModel, messages, max_tokens: nim.maxTokens, temperature: nim.temperature, top_p: nim.topP }) });
-    if (!response.ok) { const errText = await response.text(); if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) return callNimApi(prompt, imageBase64, imageType, 1); throw new Error(`NIM API ${response.status}: ${errText}`); }
+    const response = await fetch(`${nim.baseUrl}/chat/completions`, { method: 'POST', headers: { 'Authorization': `Bearer ${nim.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: effectiveModel, messages, max_tokens: nim.maxTokens, temperature: nim.temperature, top_p: nim.topP }), signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    if (!response.ok) { const errText = await response.text(); if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) { await sleep(800); return callNimApi(prompt, imageBase64, imageType, 1); } throw new Error(`NIM API ${response.status}: ${errText.slice(0, 300)}`); }
     const data = await response.json(); const content = (data.choices?.[0]?.message?.content || '').trim(); if (!content) return '⚠️ The model returned an empty response. Try again.'; console.log(`[NIM] ${effectiveModel} → ${content.length} chars`); return content;
-  } catch (error: any) { if (attempt === 0 && (error.code === 'ETIMEDOUT' || error.code === 'ECONNRESET' || error.message.includes('timeout'))) return callNimApi(prompt, imageBase64, imageType, 1); console.log('[NIM] Error:', error.message); return `Error: ${error.message}`; }
+  } catch (error: any) {
+    const detail = describeFetchError(error);
+    const retryable = isRetryableNetworkError(error);
+    console.log(`[NIM] Error (attempt ${attempt}${retryable ? ', retryable' : ''}):`, detail);
+    if (attempt === 0 && retryable) { await sleep(800); return callNimApi(prompt, imageBase64, imageType, 1); }
+    return `Error: ${detail}${retryable ? '\n\nNetwork error — check your internet/VPN, then try again.' : ''}`;
+  }
 }
 
 // ============================================================
@@ -539,7 +576,7 @@ const GOOGLE_MODEL_CACHE_TTL = 60 * 60 * 1000;
 async function fetchGoogleModels(apiKey: string) {
   if (googleModelCache && Date.now() - googleModelCache.fetchedAt < GOOGLE_MODEL_CACHE_TTL) return { models: googleModelCache.models, visionModels: googleModelCache.visionModels };
   try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`); if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, { signal: AbortSignal.timeout(15_000) }); if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json(); const allModels: string[] = []; const visionModels: string[] = [];
     for (const m of data.models || []) { const baseId = m.baseModelId || m.name?.replace('models/', ''); if (!baseId) continue; allModels.push(baseId); const methods = m.supportedGenerationMethods || []; if (methods.includes('generateContent')) { const isVision = !baseId.includes('embedding') && !baseId.includes('gemma') && !baseId.includes('lyria') && !baseId.includes('veo') && !baseId.includes('imagen') && !baseId.includes('transcribe') && !baseId.includes('tts'); if (isVision) visionModels.push(baseId); } }
     googleModelCache = { models: allModels, visionModels, fetchedAt: Date.now() }; console.log(`[Google] Fetched ${allModels.length} models, ${visionModels.length} vision-capable`); return { models: allModels, visionModels };
@@ -548,14 +585,23 @@ async function fetchGoogleModels(apiKey: string) {
 
 async function callGoogleAi(prompt: string, imageBase64?: string, imageType?: string, attempt = 0): Promise<string> {
   const { google } = CONFIG; if (google.apiKey === 'YOUR_GOOGLE_AI_API_KEY_HERE') return '⚠️ Google AI API key not set. Get free key at: https://aistudio.google.com/apikey';
-  const { visionModels } = await fetchGoogleModels(google.apiKey); let effectiveModel = google.model; if (imageBase64 && !visionModels.includes(google.model)) effectiveModel = visionModels[0] || GOOGLE_DEFAULT_VISION_MODEL; if (attempt > 0) effectiveModel = visionModels.find(m => m !== effectiveModel) || GOOGLE_DEFAULT_VISION_MODEL;
+  const { visionModels } = await fetchGoogleModels(google.apiKey); let effectiveModel = google.model; if (imageBase64 && !visionModels.includes(google.model)) effectiveModel = visionModels[0] || GOOGLE_DEFAULT_VISION_MODEL; if (attempt > 0) effectiveModel = effectiveModel === GOOGLE_DEFAULT_VISION_MODEL ? (visionModels.find(m => m !== effectiveModel) || effectiveModel) : GOOGLE_DEFAULT_VISION_MODEL;
   const relevantChunks = findRelevantChunks(prompt); let systemPrompt = 'You are a fast, accurate assistant. Read the question (and image, if any) carefully and answer it directly. Start with the final answer, then a brief explanation. Be concise and correct. Use plain text: do not use LaTeX, Markdown code fences, or heavy formatting. For multiple-choice questions, state the correct option letter and its text.'; if (relevantChunks.length > 0) { const context = relevantChunks.map(c => `[Page ${c.page}] ${c.text}`).join('\n\n---\n\n'); systemPrompt += `\n\nUse the following reference material from the uploaded PDF to answer:\n\n${context}\n\nIf the question is not covered by the reference material, say so and answer from general knowledge.`; }
   const contents = []; if (systemPrompt) { contents.push({ role: 'user', parts: [{ text: systemPrompt }] }); contents.push({ role: 'model', parts: [{ text: 'Understood. I will answer concisely and accurately.' }] }); } const userParts: any[] = [{ text: prompt || 'Read the question in this image and answer it.' }]; if (imageBase64) { const mimeType = imageType || 'image/jpeg'; const base64Data = imageBase64.replace(/^data:image\/[a-z]+;base64,/, ''); userParts.push({ inline_data: { mime_type: mimeType, data: base64Data } }); } contents.push({ role: 'user', parts: userParts });
   try {
-    const response = await fetch(`${google.baseUrl}/models/${effectiveModel}:generateContent?key=${google.apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, generationConfig: { maxOutputTokens: google.maxTokens, temperature: google.temperature, topP: google.topP } }) });
-    if (!response.ok) { const errText = await response.text(); if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) return callGoogleAi(prompt, imageBase64, imageType, 1); throw new Error(`Google AI API ${response.status}: ${errText}`); }
+    const response = await fetch(`${google.baseUrl}/models/${effectiveModel}:generateContent?key=${google.apiKey}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, generationConfig: { maxOutputTokens: google.maxTokens, temperature: google.temperature, topP: google.topP } }), signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+    if (!response.ok) { const errText = await response.text(); if (attempt === 0 && (response.status === 503 || response.status === 504 || response.status === 429)) { await sleep(800); return callGoogleAi(prompt, imageBase64, imageType, 1); } throw new Error(`Google AI API ${response.status}: ${errText.slice(0, 300)}`); }
     const data = await response.json(); const content = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''; if (!content) return '⚠️ The model returned an empty response. Try again.'; console.log(`[Google] ${effectiveModel} → ${content.length} chars`); return content;
-  } catch (error: any) { if (attempt === 0 && (error.code === 'ETIMEDOUT' || error.code === 'ECONNRESET' || error.message.includes('timeout'))) return callGoogleAi(prompt, imageBase64, imageType, 1); console.log('[Google] Error:', error.message); return `Error: ${error.message}`; }
+  } catch (error: any) {
+    const detail = describeFetchError(error);
+    const retryable = isRetryableNetworkError(error);
+    console.log(`[Google] Error (attempt ${attempt}${retryable ? ', retryable' : ''}):`, detail);
+    if (attempt === 0 && retryable) { await sleep(800); return callGoogleAi(prompt, imageBase64, imageType, 1); }
+    const hint = /429|quota|exceeded/i.test(error.message)
+      ? '\n\nGoogle AI quota exceeded — check your plan/billing, or switch model with Ctrl+Shift+M.'
+      : retryable ? '\n\nNetwork error — check your internet/VPN, then try again.' : '';
+    return `Error: ${detail}${hint}`;
+  }
 }
 
 async function callAiApi(prompt: string, imageBase64?: string, imageType?: string, attempt = 0): Promise<string> {
